@@ -366,6 +366,12 @@ removed the stalls. The relay matches stock behaviour but did not change this
 cadence. The refresh cannot prevent a stall when both caches expire within the
 same pass. That should be rare.
 
+Revision 12, chart 0.4.7, kept all three changes. After Network restarted at
+17:20:29 UTC, its bridge reported the refresh running. Core again carried both
+status values, and Identity logged no refused connection to 8081. From 17:21
+to 18:10 none of Network's 2,908 feature requests took five seconds or more.
+Core logged no slow internal `/api/system` and reported no readiness failure.
+
 ## First install
 
 Run these commands from this project in PowerShell 7 with Python, PyYAML and Helm. Use the reviewed Bifrost Infra main checkout at `$infra`. Its `k8s/poc/talos-uos` runbook owns publication, the pull identity and registry projection. The lab uses a separate randomly generated application Secret. Never reuse another console's credentials.
