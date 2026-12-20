@@ -5,6 +5,11 @@ claims as a numeric-owner tar archive to a local directory, then start the
 roles again and compare console identities. The archives hold database
 passwords, private keys and console identity. Keep them out of Git.
 
+upload and download: keep an off-site copy in Azure Blob Storage with the
+operator's own Entra login. Each file becomes one blob tagged with its SHA-256,
+the manifest last, so a listed manifest means a complete copy. The role should
+create and read blobs but not delete them.
+
 restore: create an isolated namespace with default-deny, copy the release's
 two Secrets, write the archives into new claims and install the same chart.
 The restored console has no route to Site Manager, devices or the tunnel.
@@ -14,6 +19,9 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import os
+import shlex
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -35,7 +43,11 @@ CLAIMS = ("core", "identity", "network", "rabbit", "db", "mongo")
 # Stop consumers before what they depend on. Start in reverse.
 STOP = (("network",), ("core", "identity"), ("tunnel",), ("rabbit",), ("db", "mongo"))
 SECRETS = ("uos-auth", "uos-pull")
+COPIES = 2
 CHART = talos.ROOT / "lab"
+# Off-site copies. Override both for another subscription.
+ACCOUNT = os.environ.get("UOS_BACKUP_ACCOUNT", "stexampleuosbackup")
+CONTAINER = os.environ.get("UOS_BACKUP_CONTAINER", "uos-checkpoints")
 # The node assigns SELinux labels. They are not part of the console state.
 SELINUX = "SCHILY.xattr.security.selinux"
 TAR = [
@@ -226,9 +238,26 @@ def listing(path):
     return hashlib.sha256("\n".join(sorted(entries)).encode()).hexdigest()
 
 
-def pull(ns, pod, path):
-    with open(path, "wb") as f:
-        exec_in(ns, pod, *TAR, "-cpf", "-", ".", stdout=f)
+def pull(ns, pod, path, attempts=3):
+    """Copy a claim and return its listing. An exec stream through the API
+    server can drop, sometimes with exit status 0 and a truncated archive, so
+    the archive must also read completely. The roles stay stopped, so a fresh
+    copy of the same claim is identical."""
+    for attempt in range(1, attempts + 1):
+        try:
+            with open(path, "wb") as f:
+                exec_in(ns, pod, *TAR, "-cpf", "-", ".", stdout=f)
+            entries = listing(path)
+            # A cut on a member boundary still reads cleanly. Compare sizes.
+            size = exec_in(ns, pod, "sh", "-c", shlex.join([*TAR, "-cpf", "-", "."]) + " | wc -c")
+            if int(size.stdout) != path.stat().st_size:
+                raise tarfile.TarError(f"{path.stat().st_size} of {int(size.stdout)} bytes")
+            return entries
+        except (subprocess.CalledProcessError, tarfile.TarError) as error:
+            if attempt == attempts:
+                raise RuntimeError(f"Copy from {pod} failed: {error}") from error
+            print("retrying copy from", pod, "after", type(error).__name__, flush=True)
+            time.sleep(5)
 
 
 def sha256(path):
@@ -336,18 +365,19 @@ def checkpoint(ns, out):
 
         def copy(role):
             path = out / f"{role}.tar"
-            run_helper(
+            entries = run_helper(
                 ns, role, image, affinity, False, lambda pod: pull(ns, pod, path)
             )
             entry = {
-                "listing": listing(path),
+                "listing": entries,
                 "bytes": path.stat().st_size,
                 "sha256": sha256(path),
             }
             print("copied", role, entry["bytes"], "bytes", flush=True)
             return entry
 
-        with ThreadPoolExecutor(len(CLAIMS)) as pool:
+        # Six parallel exec streams dropped repeatedly on 2026-12-20. Two did not.
+        with ThreadPoolExecutor(COPIES) as pool:
             manifest["claims"] = dict(zip(CLAIMS, pool.map(copy, CLAIMS)))
     finally:
         copied = time.monotonic()
@@ -484,9 +514,8 @@ def restore(source, ns, folder):
                 exec_in(ns, pod, *TAR, "-xpf", "-", stdin=f, stdout=subprocess.DEVNULL)
             with tempfile.TemporaryDirectory(dir=folder) as tmp:
                 again = Path(tmp) / "readback.tar"
-                pull(ns, pod, again)
                 talos.require(
-                    listing(again) == manifest["claims"][role]["listing"],
+                    pull(ns, pod, again) == manifest["claims"][role]["listing"],
                     f"Restored {role} differs",
                 )
 
@@ -570,6 +599,88 @@ def discard(ns):
     print("discarded", ns, "and", len(volumes), "retained volumes", flush=True)
 
 
+def az(*args, timeout=3600):
+    command = [shutil.which("az") or "az", "storage", "blob", *args]
+    command += ["--auth-mode", "login", "--account-name", ACCOUNT]
+    command += ["--container-name", CONTAINER, "--only-show-errors", "-o", "json"]
+    return subprocess.run(
+        command, check=True, stdout=subprocess.PIPE, text=True, timeout=timeout
+    ).stdout
+
+
+def expected(folder):
+    """Name to (bytes, sha256) for every file the manifest vouches for."""
+    manifest = json.loads((folder / "manifest.json").read_text())
+    files = {
+        f"{role}.tar": (entry["bytes"], entry["sha256"])
+        for role, entry in manifest["claims"].items()
+    }
+    talos.require(set(files) == {f"{role}.tar" for role in CLAIMS}, "Incomplete manifest")
+    path = folder / "manifest.json"
+    files["manifest.json"] = (path.stat().st_size, sha256(path))
+    return files
+
+
+def remote(prefix):
+    blobs = json.loads(az("list", "--prefix", prefix + "/", "--include", "m"))
+    return {
+        b["name"].split("/", 1)[1]: (
+            b["properties"]["contentLength"],
+            (b.get("metadata") or {}).get("sha256"),
+        )
+        for b in blobs
+    }
+
+
+def upload(folder):
+    folder = folder.resolve()
+    files = expected(folder)
+    for name, (size, digest) in files.items():
+        path = folder / name
+        talos.require(
+            path.stat().st_size == size and sha256(path) == digest,
+            f"{name} no longer matches its manifest",
+        )
+    existing = remote(folder.name)
+
+    def put(name):
+        if name in existing:
+            talos.require(existing[name] == files[name], f"{name} differs off-site")
+            return
+        az(
+            "upload",
+            "--name", f"{folder.name}/{name}",
+            "--file", str(folder / name),
+            "--metadata", f"sha256={files[name][1]}",
+            "--overwrite", "false",
+            "--max-connections", "4",
+            "--no-progress",
+        )
+        print("uploaded", name, files[name][0], "bytes", flush=True)
+
+    with ThreadPoolExecutor(3) as pool:
+        list(pool.map(put, [n for n in files if n != "manifest.json"]))
+    put("manifest.json")
+    talos.require(remote(folder.name) == files, "Off-site copy does not match")
+    print("PASS uploaded", folder.name, "to", f"{ACCOUNT}/{CONTAINER}", flush=True)
+
+
+def download(name, out):
+    out.mkdir(parents=True, exist_ok=False)
+    blobs = remote(name)
+    talos.require("manifest.json" in blobs, "No complete off-site copy by that name")
+    for file, (size, digest) in blobs.items():
+        path = out / file
+        az("download", "--name", f"{name}/{file}", "--file", str(path), "--max-connections", "4", "--no-progress")
+        talos.require(
+            path.stat().st_size == size and sha256(path) == digest,
+            f"{file} does not match its recorded hash",
+        )
+        print("downloaded", file, size, "bytes", flush=True)
+    talos.require(expected(out) == blobs, "Download does not match its manifest")
+    print("PASS downloaded", name, "to", out, flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -586,6 +697,11 @@ def main():
     r.add_argument("--archive", type=Path, required=True)
     d = sub.add_parser("discard")
     d.add_argument("--namespace", required=True)
+    u = sub.add_parser("upload")
+    u.add_argument("--archive", type=Path, required=True)
+    g = sub.add_parser("download")
+    g.add_argument("--name", required=True, help="Checkpoint folder name, such as 20261220T042422Z")
+    g.add_argument("--out", type=Path, required=True, help="New private directory outside Git")
     args = parser.parse_args()
     if args.command == "checkpoint":
         talos.require(
@@ -595,6 +711,14 @@ def main():
         checkpoint(args.namespace, args.out)
     elif args.command == "restore":
         restore(args.source, args.namespace, args.archive)
+    elif args.command == "upload":
+        upload(args.archive)
+    elif args.command == "download":
+        talos.require(
+            not args.out.resolve().is_relative_to(talos.ROOT),
+            "Keep checkpoints outside the repository",
+        )
+        download(args.name, args.out)
     else:
         discard(args.namespace)
 

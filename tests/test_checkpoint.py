@@ -72,3 +72,105 @@ class HelperTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FakeBlobs:
+    """Stands in for `az storage blob` with an in-memory container."""
+
+    def __init__(self):
+        self.blobs, self.uploads = {}, []
+
+    def __call__(self, verb, *args, timeout=3600):
+        opts = dict(zip(args[::2], args[1::2]))
+        if verb == "list":
+            prefix = opts["--prefix"]
+            return checkpoint.json.dumps([
+                {"name": name, "properties": {"contentLength": len(data)}, "metadata": meta}
+                for name, (data, meta) in self.blobs.items() if name.startswith(prefix)
+            ])
+        if verb == "upload":
+            name = opts["--name"]
+            assert opts["--overwrite"] == "false" and name not in self.blobs
+            key, value = opts["--metadata"].split("=", 1)
+            self.blobs[name] = (Path(opts["--file"]).read_bytes(), {key: value})
+            self.uploads.append(name.split("/", 1)[1])
+            return "{}"
+        if verb == "download":
+            Path(opts["--file"]).write_bytes(self.blobs[opts["--name"]][0])
+            return "{}"
+        raise AssertionError(verb)
+
+
+class OffsiteTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.folder = Path(self.tmp.name) / "20261220T000000Z"
+        self.folder.mkdir()
+        claims = {}
+        for role in checkpoint.CLAIMS:
+            path = self.folder / f"{role}.tar"
+            path.write_bytes(role.encode() * 100)
+            claims[role] = {"bytes": path.stat().st_size, "sha256": checkpoint.sha256(path)}
+        (self.folder / "manifest.json").write_text(checkpoint.json.dumps({"claims": claims}))
+        self.fake = FakeBlobs()
+        self.real, checkpoint.az = checkpoint.az, self.fake
+
+    def tearDown(self):
+        checkpoint.az = self.real
+        self.tmp.cleanup()
+
+    def test_upload_sends_manifest_last_then_round_trips(self):
+        checkpoint.upload(self.folder)
+        self.assertEqual(self.fake.uploads[-1], "manifest.json")
+        self.assertEqual(len(self.fake.uploads), len(checkpoint.CLAIMS) + 1)
+        checkpoint.upload(self.folder)  # an identical copy is left alone
+        self.assertEqual(len(self.fake.uploads), len(checkpoint.CLAIMS) + 1)
+        out = Path(self.tmp.name) / "restored"
+        checkpoint.download(self.folder.name, out)
+        for path in self.folder.iterdir():
+            self.assertEqual((out / path.name).read_bytes(), path.read_bytes())
+
+    def test_upload_refuses_a_changed_archive(self):
+        (self.folder / "db.tar").write_bytes(b"tampered")
+        with self.assertRaisesRegex(RuntimeError, "no longer matches"):
+            checkpoint.upload(self.folder)
+        self.assertEqual(self.fake.uploads, [])
+
+    def test_download_needs_a_complete_copy(self):
+        checkpoint.upload(self.folder)
+        del self.fake.blobs[f"{self.folder.name}/manifest.json"]
+        with self.assertRaisesRegex(RuntimeError, "No complete"):
+            checkpoint.download(self.folder.name, Path(self.tmp.name) / "partial")
+
+
+class PullRetryTest(unittest.TestCase):
+    def test_a_dropped_stream_is_copied_again(self):
+        with TemporaryDirectory() as tmp:
+            good = Path(tmp) / "good.tar"
+            write(good, [("a", b"x" * 4096, 0o644, 1), ("b", b"y" * 4096, 0o644, 1)])
+            data = good.read_bytes()
+            calls = []
+
+            def flaky(ns, pod, *cmd, stdout=None, **kw):
+                if cmd[0] == "sh":  # the pod's own byte count
+                    return checkpoint.subprocess.CompletedProcess(cmd, 0, f"{len(data)}\n".encode())
+                calls.append(pod)
+                if len(calls) == 1:  # dropped with an error
+                    stdout.write(data[:100])
+                    raise checkpoint.subprocess.CalledProcessError(1, "kubectl exec")
+                # dropped silently mid-member, then on a member boundary, then complete
+                stdout.write({2: data[:1500], 3: data[:1024 + 4096]}.get(len(calls), data))
+
+            real, sleep = checkpoint.exec_in, checkpoint.time.sleep
+            checkpoint.exec_in, checkpoint.time.sleep = flaky, lambda s: None
+            try:
+                path = Path(tmp) / "x.tar"
+                entries = checkpoint.pull("ns", "checkpoint-db", path, attempts=4)
+                self.assertEqual(path.read_bytes(), data)
+                self.assertEqual(entries, checkpoint.listing(good))
+                calls.clear()
+                with self.assertRaisesRegex(RuntimeError, "checkpoint-db failed"):
+                    checkpoint.pull("ns", "checkpoint-db", path, attempts=2)
+            finally:
+                checkpoint.exec_in, checkpoint.time.sleep = real, sleep
+            self.assertEqual(len(calls), 2)

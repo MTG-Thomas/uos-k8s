@@ -42,6 +42,8 @@ Helm and PyYAML.
 python -B tools/checkpoint.py checkpoint --out C:\Users\<you>\.uos-checkpoints\<UTC id>
 python -B tools/checkpoint.py restore --namespace uos-restore --archive <that folder>
 python -B tools/checkpoint.py discard --namespace uos-restore
+python -B tools/checkpoint.py upload --archive <that folder>
+python -B tools/checkpoint.py download --name <UTC id> --out C:\Users\<you>\.uos-checkpoints\<new folder>
 ```
 
 - **Checkpoint.** The tool records each role's identity first. It stops
@@ -70,11 +72,44 @@ python -B tools/checkpoint.py discard --namespace uos-restore
 | Live console offline | 1,122 s. The six copies ran one after another. They now run in parallel. |
 | Restore into `uos-restore` to a usable console | 364 s, identity and counts matched |
 | Site Manager after the checkpoint | Broker connected, all checks true |
+| Checkpoint `20261220T171238Z`, release revision 11, before the 0.4.7 upgrade | 6 tars, 583 MB in all. Offline 420 s with two copies at a time. |
+| Upload to Azure | 44 s. Download and hash check of every file: 59 s. |
+
+The first two attempts at `20261220T171238Z` failed with six copies in
+parallel. Exec streams through the API server dropped. One drop exited
+with status 0 and left a truncated database archive, which the tar check
+rejected. Each failed attempt still restarted every role, as designed.
+Since then each copy must read completely and match the pod's own byte
+count, or it is copied again, and only two claims copy at once.
 
 The archives hold database passwords, private keys and the console
 identity. They are kept on the operator workstation in a folder limited to
-the operator and SYSTEM. That is not yet an off-site copy. An off-site
-target with its own identity, as the etcd backup uses, is still needed.
+the operator and SYSTEM.
+
+## Off-site copies
+
+Storage account `stexampleuosbackup` in `rg-example`
+(Central US) holds the container `uos-checkpoints`. It follows the etcd
+snapshot target. It was created with the Azure CLI on 2026-12-20.
+
+- Shared-key and anonymous access are off, Entra authentication is the
+  default, TLS 1.2 is the minimum and cross-tenant replication is off.
+- Blob versioning is on, with 14 days of soft delete for blobs and
+  containers. A lifecycle rule deletes blobs, versions and snapshots after
+  90 days.
+- The custom role *UniFi console checkpoint uploader* can create and read
+  blobs, and nothing else. It cannot delete or overwrite them. It is
+  assigned to the operator on that container only.
+
+`upload` checks every archive against its manifest first. It sends each
+file as one blob tagged with its SHA-256, the manifest last, and never
+overwrites. `download` refuses a copy without a manifest. It checks each
+file against its tag and the manifest before `restore` can use it. Set
+`UOS_BACKUP_ACCOUNT` and `UOS_BACKUP_CONTAINER` for another target.
+
+Still open: a checkpoint takes the console offline, so copies are taken
+by hand in a maintenance window. Nothing yet alerts when the newest
+off-site copy grows old.
 
 ## Proposed first checkpoint
 
