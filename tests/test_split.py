@@ -354,3 +354,85 @@ class BridgeTest(unittest.TestCase):
                 bridge.validate("jwks", sample)
         with self.assertRaises(ValueError):
             bridge.validate("ca", b"-----BEGIN PRIVATE KEY-----")
+
+
+PG = "docker.io/library/postgres@sha256:" + "f" * 64
+
+
+class Network11Test(unittest.TestCase):
+    """The opt-in Network 11 rehearsal adds one database and one edge."""
+
+    @classmethod
+    def setUpClass(cls):
+        on = render("split", LAB, "--set", "network11.enabled=true",
+                    "--set-string", "network11.postgresImage=" + PG)
+        if on.returncode:
+            raise RuntimeError(on.stderr)
+        cls.on = {
+            (doc["kind"], doc["metadata"]["name"].removeprefix("test-")): doc
+            for doc in yaml.safe_load_all(on.stdout)
+        }
+        off = render("split")
+        cls.off = {
+            (doc["kind"], doc["metadata"]["name"].removeprefix("test-")): doc
+            for doc in yaml.safe_load_all(off.stdout)
+        }
+
+    def checksum(self, objects, role):
+        return objects["StatefulSet", role]["spec"]["template"]["metadata"][
+            "annotations"]["checksum/scripts"]
+
+    def test_off_by_default(self):
+        self.assertFalse([k for k in self.off if "netdb" in k[1]])
+        self.assertFalse(
+            [k for k in self.off["ConfigMap", "scripts"]["data"] if "network11" in k]
+        )
+
+    def test_only_network_and_its_database_change(self):
+        added = set(self.on) - set(self.off)
+        self.assertEqual(
+            added,
+            {("StatefulSet", "netdb"), ("Service", "netdb"),
+             ("NetworkPolicy", "netdb"), ("NetworkPolicy", "network-netdb")},
+        )
+        for role in ROLES - {"network"}:
+            self.assertEqual(self.on["StatefulSet", role], self.off["StatefulSet", role])
+        self.assertNotEqual(self.checksum(self.on, "network"), self.checksum(self.off, "network"))
+
+    def test_database_is_reachable_only_from_network(self):
+        policy = self.on["NetworkPolicy", "netdb"]["spec"]
+        self.assertEqual(policy["egress"], [])
+        (rule,) = policy["ingress"]
+        self.assertEqual(rule["ports"], [{"protocol": "TCP", "port": 5432}])
+        (peer,) = rule["from"]
+        self.assertEqual(peer["podSelector"]["matchLabels"][COMPONENT], "network")
+        extra = self.on["NetworkPolicy", "network-netdb"]["spec"]
+        self.assertEqual(extra["policyTypes"], ["Egress"])
+        (rule,) = extra["egress"]
+        self.assertEqual(rule["to"][0]["podSelector"]["matchLabels"][COMPONENT], "netdb")
+        self.assertEqual(self.on["Service", "netdb"]["spec"]["clusterIP"], "None")
+
+    def test_password_only_as_a_file(self):
+        pod = self.on["StatefulSet", "netdb"]["spec"]["template"]["spec"]
+        (db,) = pod["containers"]
+        self.assertEqual(db["image"], PG)
+        self.assertNotIn("env", db)
+        network = self.on["StatefulSet", "network"]["spec"]["template"]["spec"]
+        (app,) = network["containers"]
+        env = {e["name"]: e for e in app["env"]}
+        self.assertEqual(env["PGHOST"]["value"], "test-netdb")
+        self.assertFalse([e for e in env if "PASSWORD" in e])
+        for spec in (pod, network):
+            (secret,) = [v["secret"] for v in spec["volumes"] if v["name"] == "network-auth"]
+            self.assertEqual(secret["items"], [{"key": "network", "path": "password"}])
+            self.assertEqual(secret["defaultMode"], 0o400)
+
+    def test_requires_split_and_a_pinned_database(self):
+        for options in (
+            ("--set", "network11.enabled=true", "--set-string", "network11.postgresImage=postgres:19"),
+            ("--set", "network11.enabled=true"),
+        ):
+            self.assertNotEqual(render("split", LAB, *options).returncode, 0)
+        self.assertNotEqual(
+            render("grouped", LAB, "--set", "network11.enabled=true",
+                   "--set-string", "network11.postgresImage=" + PG).returncode, 0)

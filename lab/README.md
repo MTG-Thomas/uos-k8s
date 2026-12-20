@@ -1,6 +1,6 @@
 # UniFi OS Server without a systemd daemon
 
-**uos-direct 0.4.7 · UniFi OS Server 6.0.24 · Linux amd64 · isolated experiment**
+**uos-direct 0.5.0 · UniFi OS Server 6.0.24 · Linux amd64 · isolated experiment**
 
 The [multi-node lab](../docs/multi.md) runs seven pods on three workers. Optional `preferredNodes` entries influence initial placement. A local persistent volume can tie its pod to a worker even after the placement preference changes.
 

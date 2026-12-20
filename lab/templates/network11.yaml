@@ -1,0 +1,157 @@
+{{- if include "direct.network11" . }}
+{{- $files := include "direct.scriptFiles" . | fromJson }}
+# Network 11's own PostgreSQL, reachable only from Network.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Release.Name }}-netdb
+  labels:
+    {{- include "direct.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  serviceName: {{ .Release.Name }}-netdb
+  selector:
+    matchLabels:
+      {{- include "direct.labels" . | nindent 6 }}
+      app.kubernetes.io/component: netdb
+  template:
+    metadata:
+      annotations:
+        checksum/scripts: {{ include "direct.scripts" (dict "root" . "role" "netdb") | sha256sum }}
+      labels:
+        {{- include "direct.labels" . | nindent 8 }}
+        app.kubernetes.io/component: netdb
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 90
+      securityContext:
+        seccompProfile: {type: RuntimeDefault}
+      nodeSelector:
+        kubernetes.io/arch: amd64
+        kubernetes.io/os: linux
+      {{- $preferred := index .Values.preferredNodes "netdb" }}
+      {{- if or $preferred .Values.requiredNodeExpressions }}
+      affinity:
+        nodeAffinity:
+          {{- with .Values.requiredNodeExpressions }}
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  {{- toYaml . | nindent 18 }}
+          {{- end }}
+          {{- with $preferred }}
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values: [{{ . | quote }}]
+          {{- end }}
+      {{- end }}
+      containers:
+        - name: netdb
+          image: {{ .Values.network11.postgresImage | quote }}
+          imagePullPolicy: IfNotPresent
+          {{- $r := index (.Values.resources | default dict) "netdb" | default dict }}
+          resources:
+            requests:
+              cpu: {{ dig "requests" "cpu" "100m" $r | quote }}
+              memory: {{ dig "requests" "memory" "256Mi" $r | quote }}
+            limits:
+              memory: {{ dig "limits" "memory" "2Gi" $r | quote }}
+          command: ["/bin/bash", "/lab/netdb.sh"]
+          lifecycle:
+            preStop:
+              exec:
+                command:
+                  - /bin/bash
+                  - -ec
+                  - exec runuser -u postgres -- "/usr/lib/postgresql/$PG_MAJOR/bin/pg_ctl" -D "/pg/$PG_MAJOR" stop -m fast -W
+          volumeMounts:
+            - {name: scripts-netdb, mountPath: /lab, readOnly: true}
+            - {name: state, mountPath: /pg, subPath: postgres}
+            - {name: network-auth, mountPath: /auth, readOnly: true}
+          readinessProbe:
+            exec:
+              command: ["/bin/bash", "-ec", "runuser -u postgres -- psql -XAtqc 'select 1' | grep -qx 1"]
+            timeoutSeconds: 5
+      volumes:
+        - name: scripts-netdb
+          configMap:
+            name: {{ .Release.Name }}-scripts
+            items:
+              {{- range $path := $files.netdb }}
+              - key: {{ replace "/" "-" $path }}
+                path: {{ base $path }}
+              {{- end }}
+        - name: network-auth
+          secret:
+            secretName: {{ required "Set credentials to an existing Secret name" .Values.credentials | quote }}
+            defaultMode: 0400
+            items: [{key: network, path: password}]
+  volumeClaimTemplates:
+    - metadata:
+        name: state
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.storageClass }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.storage.netdb | default "8Gi" | quote }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-netdb
+  labels:
+    {{- include "direct.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "direct.labels" . | nindent 4 }}
+    app.kubernetes.io/component: netdb
+  ports:
+    - { name: postgres, port: 5432 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-netdb
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "direct.labels" . | nindent 6 }}
+      app.kubernetes.io/component: netdb
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports: [{protocol: TCP, port: 5432}]
+      from:
+        - podSelector:
+            matchLabels:
+              {{- include "direct.labels" . | nindent 14 }}
+              app.kubernetes.io/component: network
+  egress: []
+---
+# Adds one destination to Network's existing egress policy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-network-netdb
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "direct.labels" . | nindent 6 }}
+      app.kubernetes.io/component: network
+  policyTypes: [Egress]
+  egress:
+    - ports: [{protocol: TCP, port: 5432}]
+      to:
+        - podSelector:
+            matchLabels:
+              {{- include "direct.labels" . | nindent 14 }}
+              app.kubernetes.io/component: netdb
+{{- end }}

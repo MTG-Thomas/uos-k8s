@@ -21,6 +21,7 @@ storage:
   rabbit: 2Gi
   db: 8Gi
   mongo: 12Gi
+  netdb: 8Gi
 imagePullSecrets: []
 # Per-component requests and memory limit. Unlisted components get
 # 100m CPU, 256Mi requested and a 2Gi limit. Network's JVM takes 70% of its
@@ -32,3 +33,11 @@ resources:
   network:
     requests: {cpu: 500m, memory: 2Gi}
     limits: {memory: 3Gi}
+# Opt-in Network 11 rehearsal on a split layout. Off by default. Network
+# installs the hash-pinned packages from its claim at start and keeps its data
+# in a separate PostgreSQL pod on the upstream image. The credentials Secret
+# needs a 64-hex `network` key. Rehearse only on a restored copy.
+network11:
+  enabled: false
+  # Upstream PostgreSQL by digest, for example docker.io/library/postgres@sha256:...
+  postgresImage: ""

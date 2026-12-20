@@ -43,23 +43,42 @@ command: ["/bin/bash", "/lab/{{ .script }}.sh"]
 {{- end -}}
 
 {{/* The checksum and mounted file set must agree. */}}
+{{/* Call with the root context. */}}
 {{- define "direct.scriptFiles" -}}
-{{- dict
+{{- $files := dict
   "db" (list "db.sh")
   "mongo" (list "network/database.sh" "network/mongo-ready.sh")
   "core" (list "core/start.sh" "core/launch.py" "core/manager.py" "core/ready.sh")
   "identity" (list "identity/start.sh" "identity/ready.sh")
   "rabbit" (list "network/rabbit.sh")
   "network" (list "network/network.sh" "network/check-mongo.sh" "network/ready.sh")
-  "tunnel" (list "network/tunnel.sh") | toJson -}}
+  "tunnel" (list "network/tunnel.sh") }}
+{{- if include "direct.network11" . }}
+  {{- $_ := set $files "network" (list "network11/network.sh" "network11/systemctl.sh" "network/ready.sh") }}
+  {{- $_ := set $files "netdb" (list "network11/netdb.sh") }}
+{{- end }}
+{{- toJson $files -}}
+{{- end -}}
+
+{{/* Non-empty when the opt-in Network 11 rehearsal is enabled. */}}
+{{- define "direct.network11" -}}
+{{- if (.Values.network11 | default dict).enabled -}}
+  {{- if ne .Values.layout "split" -}}
+    {{- fail "network11 requires the split layout" -}}
+  {{- end -}}
+  {{- if not (regexMatch "^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+@sha256:[a-f0-9]{64}$" (.Values.network11.postgresImage | default "")) -}}
+    {{- fail "Set network11.postgresImage to an upstream postgres image by digest" -}}
+  {{- end -}}
+true
+{{- end -}}
 {{- end -}}
 
 {{- define "direct.scripts" -}}
-{{- $scripts := include "direct.scriptFiles" . | fromJson }}
+{{- $scripts := include "direct.scriptFiles" .root | fromJson }}
 {{- $files := index $scripts .role }}
 {{- if eq .role "app" }}
   {{- $files = concat $scripts.core $scripts.identity $scripts.rabbit $scripts.network $scripts.tunnel }}
-{{- else if not (has .role (list "db" "mongo")) }}
+{{- else if not (has .role (list "db" "mongo" "netdb")) }}
   {{- $files = concat $files (list "split/bridge.py" "split/links.json") }}
 {{- end }}
 {{- range $path := $files }}

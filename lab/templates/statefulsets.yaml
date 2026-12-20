@@ -228,10 +228,16 @@ spec:
           {{- if $split }}
           env:
             {{- include "direct.peerEnv" $peer | nindent 12 }}
+            {{- if include "direct.network11" $ }}
+            - {name: PGHOST, value: {{ printf "%s-netdb" $.Release.Name | quote }}}
+            {{- end }}
           {{- end }}
           volumeMounts:
             {{- if $split }}
             {{- include "direct.peerMounts" $ | nindent 12 }}
+            {{- end }}
+            {{- if include "direct.network11" $ }}
+            - {name: network-auth, mountPath: /auth/network, readOnly: true}
             {{- end }}
             - {name: scripts-network, mountPath: /lab, readOnly: true}
             - {name: state, mountPath: /data, subPath: network}
@@ -278,6 +284,13 @@ spec:
             defaultMode: 0400
             items: [{key: {{ $role }}, path: password}]
         {{- end }}
+        {{- end }}
+        {{- if and (eq $component "network") (include "direct.network11" $) }}
+        - name: network-auth
+          secret:
+            secretName: {{ $.Values.credentials | quote }}
+            defaultMode: 0400
+            items: [{key: network, path: password}]
         {{- end }}
         {{- if has $component (list "app" "mongo" "tunnel") }}
         - name: mongo-tls

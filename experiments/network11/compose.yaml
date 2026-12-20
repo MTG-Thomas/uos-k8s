@@ -1,0 +1,14 @@
+# Override for lab/compose.yaml. Paths resolve from lab/.
+services:
+  network:
+    image: ${NET11_IMAGE:-uos-lab-net11:11.1.61}
+    entrypoint: ["/bin/bash", "/net11/network11.sh"]
+    environment:
+      PGHOST: db
+    volumes:
+      - ../experiments/network11:/net11:ro
+      - net11-auth:/auth/network:ro
+    healthcheck:
+      retries: 360
+volumes:
+  net11-auth:
