@@ -10,15 +10,30 @@ import sys
 import time
 from pathlib import Path
 
-import yaml
+from functools import cache
 
 ROOT = Path(__file__).resolve().parents[1]
-SIZES = yaml.safe_load((ROOT / "talos/values.yaml").read_text())["storage"]
+
+
+@cache
+def sizes():
+    import yaml  # only the install and claim checks need PyYAML
+
+    return yaml.safe_load((ROOT / "talos/values.yaml").read_text())["storage"]
+
+
+def __getattr__(name):
+    if name == "SIZES":
+        return sizes()
+    raise AttributeError(name)
+
 
 # Override both for another cluster. The kube-system UID guards against the wrong context.
 SYSTEM_UID = os.environ.get("UOS_CLUSTER_UID", "00000000-0000-0000-0000-000000000000")
 CONTEXT = os.environ.get("UOS_KUBE_CONTEXT", "talos-lab")
-K = ["kubectl", "--kubeconfig", str(Path.home() / ".kube/config"), "--context", CONTEXT]
+# UOS_IN_CLUSTER=1 uses the pod's service account, as the scheduled checkpoint does.
+IN_CLUSTER = os.environ.get("UOS_IN_CLUSTER") == "1"
+K = ["kubectl"] if IN_CLUSTER else ["kubectl", "--kubeconfig", str(Path.home() / ".kube/config"), "--context", CONTEXT]
 PYTHON = "docker.io/library/python:3.13.7-alpine3.22@sha256:527c28b29498575b851ad88e7522ac7201bbd9e920d2c11b00ff2b39b315f5f8"
 DISK = "node.longhorn.io/create-default-disk"
 POOL = "bifrost.example.org/workload"
@@ -348,7 +363,7 @@ def binding(claim, uid):
         and pv["metadata"]["annotations"]["pv.kubernetes.io/provisioned-by"]
         == "driver.longhorn.io"
         and spec["capacity"]["storage"]
-        == SIZES[claim.removeprefix("state-split-").removesuffix("-0")],
+        == sizes()[claim.removeprefix("state-split-").removesuffix("-0")],
         "Unexpected PV",
     )
     return handle
@@ -384,7 +399,7 @@ def remaining():
     for pvc in pvcs:
         meta = pvc["metadata"]
         claim = meta["name"]
-        require(claim in {f"state-split-{role}-0" for role in SIZES}, "Foreign claim")
+        require(claim in {f"state-split-{role}-0" for role in sizes()}, "Foreign claim")
         require(
             meta.get("annotations", {}).get(PROOF) == binding(claim, meta["uid"]),
             f"Incomplete probe for {claim}. Reconcile the retained volume before continuing.",
@@ -417,7 +432,7 @@ def prepare(role, first, second):
             "spec": {
                 "accessModes": ["ReadWriteOnce"],
                 "storageClassName": SC,
-                "resources": {"requests": {"storage": SIZES[role]}},
+                "resources": {"requests": {"storage": sizes()[role]}},
             },
         }
     )
