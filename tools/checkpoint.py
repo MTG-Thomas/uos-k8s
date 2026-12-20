@@ -312,10 +312,15 @@ def identity(ns, configured=True, attempts=6):
 
 def release(ns):
     if talos.IN_CLUSTER:
-        # No Helm and no Secret access in the scheduled job: the chart label
-        # identifies the release, and the revision stays unknown.
-        labels = statefulset(ns, "db")["metadata"]["labels"]
-        return {"revision": None, "chart": labels["helm.sh/chart"]}
+        # No Helm and no Secret access in the scheduled job, and the chart
+        # sets no helm.sh/chart label: record the Helm owner only.
+        meta = statefulset(ns, "db")["metadata"]
+        talos.require(
+            meta["labels"].get("app.kubernetes.io/managed-by") == "Helm"
+            and meta.get("annotations", {}).get("meta.helm.sh/release-name") == RELEASE,
+            "Console is not this Helm release",
+        )
+        return {"revision": None, "chart": meta["labels"].get("helm.sh/chart")}
     rows = json.loads(
         subprocess.run(
             [

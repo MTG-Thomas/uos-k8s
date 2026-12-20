@@ -174,3 +174,28 @@ class PullRetryTest(unittest.TestCase):
             finally:
                 checkpoint.exec_in, checkpoint.time.sleep = real, sleep
             self.assertEqual(len(calls), 2)
+
+
+class InClusterReleaseTest(unittest.TestCase):
+    def run_with(self, meta):
+        from unittest.mock import patch
+
+        with patch.object(checkpoint.talos, "IN_CLUSTER", True), patch.object(
+            checkpoint, "statefulset", lambda ns, role: {"metadata": meta}
+        ):
+            return checkpoint.release("uos-lab")
+
+    def test_records_the_helm_owner_without_a_chart_label(self):
+        meta = {
+            "labels": {"app.kubernetes.io/managed-by": "Helm"},
+            "annotations": {"meta.helm.sh/release-name": checkpoint.RELEASE},
+        }
+        self.assertEqual(self.run_with(meta), {"revision": None, "chart": None})
+
+    def test_refuses_a_console_from_another_release(self):
+        meta = {
+            "labels": {"app.kubernetes.io/managed-by": "Helm"},
+            "annotations": {"meta.helm.sh/release-name": "other"},
+        }
+        with self.assertRaises(RuntimeError):
+            self.run_with(meta)
