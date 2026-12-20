@@ -107,9 +107,25 @@ overwrites. `download` refuses a copy without a manifest. It checks each
 file against its tag and the manifest before `restore` can use it. Set
 `UOS_BACKUP_ACCOUNT` and `UOS_BACKUP_CONTAINER` for another target.
 
-Still open: a checkpoint takes the console offline, so copies are taken
-by hand in a maintenance window. Nothing yet alerts when the newest
-off-site copy grows old.
+### Scheduled copies
+
+A Kubernetes CronJob runs `checkpoint` and then `upload` every day at
+08:30 UTC. It uses a workload identity that can only create and read blobs.
+The console is offline for about six minutes. The tool comes from a pinned
+commit of this repository, and each file is checked against a SHA-256 pin.
+An alert fires when 26 hours pass without a verified upload.
+
+Set `UOS_IN_CLUSTER=1` to use a pod's service account. The Job then needs
+an explicit kubeconfig, since kubectl does not fall back to the mounted
+token. Keep the Job pod and its API server on the same side of any WAN as
+the console: every archive byte passes from the helper's kubelet through
+the API server to the Job. Each helper spools its archive and the copy
+fetches it in 8 MiB reads, so one dropped stream costs one read.
+
+| Run | Placement | Result |
+| --- | --- | --- |
+| 2026-12-20 19:07 | Job pod across the WAN, service address | Identity copy failed after three dropped streams; 13 minutes offline |
+| 2026-12-20 19:45 | Job pod and API server on the console's side | `20261220T194501Z`, 341 s offline, uploaded and downloaded with matching hashes |
 
 ## Proposed first checkpoint
 
