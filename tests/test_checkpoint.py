@@ -58,7 +58,10 @@ class HelperTest(unittest.TestCase):
         self.assertFalse(spec["automountServiceAccountToken"])
         self.assertEqual(
             spec["volumes"],
-            [{"name": "state", "persistentVolumeClaim": {"claimName": "state-split-db-0", "readOnly": True}}],
+            [
+                {"name": "state", "persistentVolumeClaim": {"claimName": "state-split-db-0", "readOnly": True}},
+                {"name": "spool", "emptyDir": {"sizeLimit": "4Gi"}},
+            ],
         )
         security = spec["containers"][0]["securityContext"]
         self.assertFalse(security["allowPrivilegeEscalation"])
@@ -144,36 +147,75 @@ class OffsiteTest(unittest.TestCase):
 
 
 class PullRetryTest(unittest.TestCase):
-    def test_a_dropped_stream_is_copied_again(self):
+    """A fake helper holding a spooled archive, with a flaky exec stream."""
+
+    def run_pull(self, data, faults, attempts=5, chunk=4096):
+        import hashlib
+
+        calls = []
+
+        def flaky(ns, pod, *cmd, **kw):
+            calls.append(cmd[0])
+            fault = faults.pop(0) if faults else None
+            if fault == "drop":
+                raise checkpoint.subprocess.CalledProcessError(1, "kubectl exec")
+            if cmd[0] == "sh":
+                out = f"{len(data)}\n{hashlib.sha256(data).hexdigest()}  /spool/state.tar\n"
+                return checkpoint.subprocess.CompletedProcess(cmd, 0, out.encode())
+            skip = int(next(c for c in cmd if c.startswith("skip=")).split("=")[1])
+            piece = data[skip * chunk:(skip + 1) * chunk]
+            if fault == "short":
+                piece = piece[:-1]
+            if fault == "flip":
+                piece = bytes([piece[0] ^ 1]) + piece[1:]
+            return checkpoint.subprocess.CompletedProcess(cmd, 0, piece)
+
+        with TemporaryDirectory() as tmp:
+            from unittest.mock import patch
+
+            path = Path(tmp) / "x.tar"
+            with patch.object(checkpoint, "exec_in", flaky), patch.object(
+                checkpoint.time, "sleep", lambda s: None
+            ), patch.object(checkpoint, "CHUNK", chunk), patch("builtins.print"):
+                entries = checkpoint.pull("ns", "checkpoint-db", path, attempts=attempts)
+                return path.read_bytes(), entries, calls
+
+    def archive(self):
         with TemporaryDirectory() as tmp:
             good = Path(tmp) / "good.tar"
-            write(good, [("a", b"x" * 4096, 0o644, 1), ("b", b"y" * 4096, 0o644, 1)])
-            data = good.read_bytes()
-            calls = []
+            write(good, [("a", b"x" * 4096, 0o644, 1), ("b", b"y" * 9000, 0o644, 1)])
+            return good.read_bytes(), checkpoint.listing(good)
 
-            def flaky(ns, pod, *cmd, stdout=None, **kw):
-                if cmd[0] == "sh":  # the pod's own byte count
-                    return checkpoint.subprocess.CompletedProcess(cmd, 0, f"{len(data)}\n".encode())
-                calls.append(pod)
-                if len(calls) == 1:  # dropped with an error
-                    stdout.write(data[:100])
-                    raise checkpoint.subprocess.CalledProcessError(1, "kubectl exec")
-                # dropped silently mid-member, then on a member boundary, then complete
-                stdout.write({2: data[:1500], 3: data[:1024 + 4096]}.get(len(calls), data))
+    def test_drops_and_short_reads_are_retried_per_chunk(self):
+        data, listing = self.archive()
+        got, entries, calls = self.run_pull(data, ["drop", None, "short", None, "drop"])
+        self.assertEqual(got, data)
+        self.assertEqual(entries, listing)
+        self.assertEqual(calls.count("sh"), 2)
 
-            real, sleep = checkpoint.exec_in, checkpoint.time.sleep
-            checkpoint.exec_in, checkpoint.time.sleep = flaky, lambda s: None
-            try:
-                path = Path(tmp) / "x.tar"
-                entries = checkpoint.pull("ns", "checkpoint-db", path, attempts=4)
-                self.assertEqual(path.read_bytes(), data)
-                self.assertEqual(entries, checkpoint.listing(good))
-                calls.clear()
-                with self.assertRaisesRegex(RuntimeError, "checkpoint-db failed"):
-                    checkpoint.pull("ns", "checkpoint-db", path, attempts=2)
-            finally:
-                checkpoint.exec_in, checkpoint.time.sleep = real, sleep
-            self.assertEqual(len(calls), 2)
+    def test_gives_up_after_the_attempts(self):
+        data, _ = self.archive()
+        with self.assertRaisesRegex(RuntimeError, "checkpoint-db failed"):
+            self.run_pull(data, [None, "short", "short"], attempts=2)
+
+    def test_a_silently_corrupted_copy_is_refused(self):
+        data, _ = self.archive()
+        with self.assertRaisesRegex(RuntimeError, "does not match"):
+            self.run_pull(data, [None, "flip"])
+
+    def test_spool_runs_tar_once_and_renames_atomically(self):
+        script = []
+
+        def fake(ns, pod, *cmd, **kw):
+            script.append(cmd[2])
+            return checkpoint.subprocess.CompletedProcess(cmd, 0, b"10\n" + b"a" * 64 + b"  x\n")
+
+        from unittest.mock import patch
+
+        with patch.object(checkpoint, "exec_in", fake):
+            self.assertEqual(checkpoint.spool("ns", "p", 1), (10, "a" * 64))
+        self.assertIn("test -s /spool/state.tar ||", script[0])
+        self.assertIn('mv "$part" /spool/state.tar', script[0])
 
 
 class InClusterReleaseTest(unittest.TestCase):

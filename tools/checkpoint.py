@@ -146,7 +146,8 @@ def helper(ns, role, image, affinity, write):
                         },
                     },
                     "volumeMounts": [
-                        {"name": "state", "mountPath": "/state", "readOnly": not write}
+                        {"name": "state", "mountPath": "/state", "readOnly": not write},
+                        {"name": "spool", "mountPath": "/spool"},
                     ],
                 }
             ],
@@ -157,7 +158,9 @@ def helper(ns, role, image, affinity, write):
                         "claimName": claim,
                         "readOnly": not write,
                     },
-                }
+                },
+                # Node-local scratch for the archive, removed with the pod.
+                {"name": "spool", "emptyDir": {"sizeLimit": "4Gi"}},
             ],
         },
     }
@@ -238,26 +241,71 @@ def listing(path):
     return hashlib.sha256("\n".join(sorted(entries)).encode()).hexdigest()
 
 
-def pull(ns, pod, path, attempts=3):
-    """Copy a claim and return its listing. An exec stream through the API
-    server can drop, sometimes with exit status 0 and a truncated archive, so
-    the archive must also read completely. The roles stay stopped, so a fresh
-    copy of the same claim is identical."""
+# Long exec streams through the API server drop every minute or two on this
+# cluster (kubelet resets, a control-plane member across the WAN). Spool the
+# archive inside the helper, then fetch it in short, separately retried reads.
+SPOOL = "/spool/state.tar"
+CHUNK = 8 << 20
+
+
+def retry(pod, what, attempts, action):
     for attempt in range(1, attempts + 1):
         try:
-            with open(path, "wb") as f:
-                exec_in(ns, pod, *TAR, "-cpf", "-", ".", stdout=f)
-            entries = listing(path)
-            # A cut on a member boundary still reads cleanly. Compare sizes.
-            size = exec_in(ns, pod, "sh", "-c", shlex.join([*TAR, "-cpf", "-", "."]) + " | wc -c")
-            if int(size.stdout) != path.stat().st_size:
-                raise tarfile.TarError(f"{path.stat().st_size} of {int(size.stdout)} bytes")
-            return entries
-        except (subprocess.CalledProcessError, tarfile.TarError) as error:
+            return action()
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError) as error:
             if attempt == attempts:
                 raise RuntimeError(f"Copy from {pod} failed: {error}") from error
-            print("retrying copy from", pod, "after", type(error).__name__, flush=True)
+            print("retrying", what, "from", pod, "after", type(error).__name__, flush=True)
             time.sleep(5)
+
+
+def spool(ns, pod, attempts):
+    """Archive the claim inside the helper once; return its size and SHA-256.
+
+    A retry after a dropped stream may overlap a tar still running, so each
+    run writes its own temporary file and renames it into place. The roles
+    are stopped, so every run produces the same archive.
+    """
+    script = (
+        f"test -s {SPOOL} || {{ part=$(mktemp -p /spool); "
+        + shlex.join([*TAR, "-cpf"])
+        + ' "$part" . && mv "$part" '
+        + f"{SPOOL}; }}; wc -c < {SPOOL}; sha256sum {SPOOL}"
+    )
+
+    def run():
+        out = exec_in(ns, pod, "sh", "-c", script, timeout=900).stdout.decode().split()
+        if len(out) < 2 or not out[0].isdigit() or len(out[1]) != 64:
+            raise ValueError(f"unexpected spool output {out!r}")
+        return int(out[0]), out[1]
+
+    return retry(pod, "archive", attempts, run)
+
+
+def pull(ns, pod, path, attempts=5):
+    """Copy a claim through the helper's spool and return its listing.
+
+    Each read is checked for length, and the whole copy must match the
+    spooled archive's size and SHA-256 before its listing is trusted.
+    """
+    size, digest = spool(ns, pod, attempts)
+    with open(path, "wb") as f:
+        for offset in range(0, size, CHUNK):
+            want = min(CHUNK, size - offset)
+
+            def read():
+                data = exec_in(
+                    ns, pod, "dd", f"if={SPOOL}", f"bs={CHUNK}", f"skip={offset // CHUNK}",
+                    "count=1", "iflag=fullblock", "status=none", timeout=120,
+                ).stdout
+                if len(data) != want:
+                    raise ValueError(f"read {len(data)} of {want} bytes at {offset}")
+                return data
+
+            f.write(retry(pod, f"bytes {offset}", attempts, read))
+    if path.stat().st_size != size or sha256(path) != digest:
+        raise RuntimeError(f"Copy from {pod} does not match its archive")
+    return listing(path)
 
 
 def sha256(path):
