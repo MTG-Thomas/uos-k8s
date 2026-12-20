@@ -1,0 +1,9 @@
+uos-k8s
+Copyright 2026 The uos-k8s authors
+
+This project is not affiliated with, endorsed by or sponsored by Ubiquiti Inc.
+UniFi and UniFi OS are trademarks of Ubiquiti Inc.
+
+This repository contains no UniFi OS Server software. Its charts and tools
+run an image that each operator extracts from an installer obtained from
+Ubiquiti and accepts under Ubiquiti's own terms.

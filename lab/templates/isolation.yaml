@@ -1,0 +1,53 @@
+{{- if eq .Values.layout "grouped" }}
+{{- range $db, $port := dict "db" 5432 "mongo" 27117 }}
+---
+# Isolate the three singleton pods. Only the app can reach the databases.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $.Release.Name }}-{{ $db }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "direct.labels" $ | nindent 6 }}
+      app.kubernetes.io/component: {{ $db }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "direct.labels" $ | nindent 14 }}
+              app.kubernetes.io/component: app
+      ports: [{protocol: TCP, port: {{ $port }}}]
+  egress: []
+{{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-app
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "direct.labels" . | nindent 6 }}
+      app.kubernetes.io/component: app
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    {{- range $db, $port := dict "db" 5432 "mongo" 27117 }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "direct.labels" $ | nindent 14 }}
+              app.kubernetes.io/component: {{ $db }}
+      ports: [{protocol: TCP, port: {{ $port }}}]
+    {{- end }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+{{- end }}

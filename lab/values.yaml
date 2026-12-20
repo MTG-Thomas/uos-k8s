@@ -1,0 +1,34 @@
+# Point at your own verified mirror. Repository only, without a tag or digest.
+repository: ""
+# Choose grouped or split on fresh install. Use a new release for a new layout.
+layout: grouped
+# Optional, short-lived split Core override for a DNS-snapshot firewall.
+# Use only current broker addresses verified for TLS and allowed on TCP 8883.
+siteManagerMqttIPv4: []
+# Optional component -> preferred kubernetes.io/hostname. Does not pin a pod.
+preferredNodes: {}
+# All expressions must match. The Talos lab excludes CI and control-plane nodes.
+requiredNodeExpressions: []
+spreadAcrossHosts: false
+# Existing Secret. Split also needs the per-role certificates in docs/split.md.
+credentials: ""
+storageClass: ""
+storage:
+  app: 16Gi
+  core: 4Gi
+  network: 8Gi
+  identity: 2Gi
+  rabbit: 2Gi
+  db: 8Gi
+  mongo: 12Gi
+imagePullSecrets: []
+# Per-component requests and memory limit. Unlisted components get
+# 100m CPU, 256Mi requested and a 2Gi limit. Network's JVM takes 70% of its
+# limit as heap. A 2Gi limit was OOM-killed at about 800 emulated devices.
+# Request what Network really uses so the scheduler does not overpack a
+# shared worker: a 1Gi request with a 4Gi limit let it reach 2.6 GB and
+# exhaust a 7.9 GB worker on 2026-12-20.
+resources:
+  network:
+    requests: {cpu: 500m, memory: 2Gi}
+    limits: {memory: 3Gi}

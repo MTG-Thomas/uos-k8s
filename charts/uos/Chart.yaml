@@ -1,0 +1,7 @@
+apiVersion: v2
+name: uos
+description: Experimental single-console UniFi OS Server for user-namespaced system containers
+type: application
+version: 0.1.1
+appVersion: "6.0.24"
+kubeVersion: ">=1.33.0-0"

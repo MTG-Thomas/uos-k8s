@@ -1,0 +1,7 @@
+apiVersion: v2
+name: uos-direct
+description: Isolated UniFi OS Server process lab without a systemd daemon
+type: application
+version: 0.4.7
+appVersion: "6.0.24"
+kubeVersion: ">=1.33.0-0"

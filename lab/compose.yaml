@@ -1,0 +1,171 @@
+x-vendor: &vendor
+  image: ${UOS_IMAGE:?Use the verified uosserver manifest}
+  pull_policy: never
+  init: false
+  stop_grace_period: 45s
+  mem_limit: 2g
+services:
+  # Like a Kubernetes pod sandbox, keep loopback alive across Core restarts.
+  pod:
+    <<: *vendor
+    init: true
+    entrypoint: ["/bin/sleep", "infinity"]
+  certificates:
+    <<: *vendor
+    network_mode: none
+    entrypoint: ["/bin/bash", "/lab/certificates.sh"]
+    volumes:
+      - ./certificates.sh:/lab/certificates.sh:ro
+      - server-tls:/tls/server
+      - client-tls:/tls/client
+  db:
+    <<: *vendor
+    entrypoint: ["/bin/bash", "/lab/db.sh"]
+    stop_signal: SIGINT
+    volumes:
+      - ./db.sh:/lab/db.sh:ro
+      - pg:/pg
+      - core-auth:/auth/core
+      - ulp-auth:/auth/ulp
+    healthcheck:
+      test: ["CMD-SHELL", "runuser -u postgres -- psql -XAtqc 'select 1' | grep -qx 1"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  core:
+    <<: *vendor
+    network_mode: service:pod
+    entrypoint: ["/bin/bash", "/lab/start.sh"]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      APP_VERSION: "6.0.24"
+    tmpfs:
+      - /data/unifi-core/config/overrides:rw,noexec,nosuid,nodev,mode=0700
+    volumes:
+      - ./core:/lab:ro
+      - core-auth:/auth:ro
+      - core-data:/data
+      - persistent:/persistent
+      - srv:/srv
+      - ulp-run:/run/ulp-go:ro
+      - core-run:/run/unifi-core
+    healthcheck:
+      test: ["CMD", "/bin/bash", "/lab/ready.sh"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+  identity:
+    <<: *vendor
+    network_mode: service:pod
+    depends_on:
+      db:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "/lab/start.sh"]
+    environment:
+      PGHOST: db
+      APP_VERSION: "6.0.24"
+    tmpfs:
+      - /etc/ulp-go:rw,noexec,nosuid,nodev,mode=0755
+    volumes:
+      - ./identity:/lab:ro
+      - ulp-auth:/auth:ro
+      - ulp-run:/run/ulp-go
+      - ulp-data:/data
+      - core-run:/run/unifi-core:ro
+    healthcheck:
+      test: ["CMD", "/bin/bash", "/lab/ready.sh"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+  mongo:
+    <<: *vendor
+    depends_on:
+      certificates:
+        condition: service_completed_successfully
+    entrypoint: ["/bin/bash", "/lab/database.sh"]
+    volumes:
+      - ./network:/lab:ro
+      - mongo-data:/data
+      - server-tls:/tls:ro
+    healthcheck:
+      test: ["CMD", "/bin/bash", "/lab/mongo-ready.sh"]
+      interval: 6s
+      timeout: 5s
+      retries: 15
+  tunnel:
+    <<: *vendor
+    network_mode: service:pod
+    depends_on:
+      mongo:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "/lab/tunnel.sh"]
+    environment:
+      MONGO_HOST: mongo
+    volumes:
+      - ./network:/lab:ro
+      - client-tls:/tls:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mongo 127.0.0.1:27117/ace --quiet --eval 'db.runCommand({ping:1}).ok' | grep -qx 1"]
+      interval: 6s
+      timeout: 5s
+      retries: 15
+  rabbit:
+    <<: *vendor
+    network_mode: service:pod
+    entrypoint: ["/bin/bash", "/lab/rabbit.sh"]
+    volumes:
+      - ./network:/lab:ro
+      - trust:/trust
+      - rabbit-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD-SHELL", "runuser -u rabbitmq -- env HOME=/var/lib/rabbitmq ERL_FLAGS='+S 2:2' rabbitmq-diagnostics -q check_running"]
+      interval: 15s
+      timeout: 10s
+      retries: 6
+  network:
+    <<: *vendor
+    network_mode: service:pod
+    depends_on:
+      core:
+        condition: service_healthy
+      identity:
+        condition: service_healthy
+      tunnel:
+        condition: service_healthy
+      rabbit:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "/lab/network.sh"]
+    volumes:
+      - ./network:/lab:ro
+      - network-data:/data
+      - core-run:/run/unifi-core:ro
+      - trust:/etc/rabbitmq/ssl:ro
+    healthcheck:
+      test: ["CMD", "/bin/bash", "/lab/ready.sh"]
+      interval: 5s
+      timeout: 8s
+      retries: 30
+networks:
+  default:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+volumes:
+  pg:
+  core-auth:
+  ulp-auth:
+  core-data:
+  persistent:
+  srv:
+  ulp-data:
+  ulp-run:
+  core-run:
+  mongo-data:
+  network-data:
+  rabbit-data:
+  trust:
+  client-tls:
+  server-tls:

@@ -1,0 +1,13 @@
+# Put both ends of every service link on different workers at first boot.
+# The stateless tunnel can move. Existing local volumes constrain the other pods.
+layout: split
+repository: uos.invalid/lab/server
+credentials: uos-auth
+preferredNodes:
+  core: uos-multi-worker
+  rabbit: uos-multi-worker
+  tunnel: uos-multi-worker
+  identity: uos-multi-worker2
+  mongo: uos-multi-worker2
+  network: uos-multi-worker3
+  db: uos-multi-worker3

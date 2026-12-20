@@ -1,0 +1,17 @@
+# Supply the repository of an authorized private mirror, without tag or digest.
+# The chart takes the manifest digest from release.json.
+image:
+  repository: ""
+  pullSecrets: []
+runtimeClassName: sysbox-runc
+storage:
+  # An empty value selects the default provisioner. Requires a CSI driver with
+  # ReadWriteOncePod support and a filesystem supporting idmapped mounts.
+  className: ""
+  size: 50Gi
+resources:
+  requests:
+    cpu: "2"
+    memory: 4Gi
+  limits:
+    memory: 8Gi

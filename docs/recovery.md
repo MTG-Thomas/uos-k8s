@@ -1,0 +1,179 @@
+# Recovering the split UniFi console
+
+## What we have
+
+On 2026-12-18 the Talos lab ran UOS Server 6.0.24, Network 10.6.109 and
+`uos-direct` 0.4.3, release `split` revision 7. Longhorn 1.12.2 reported
+six healthy volumes with two replicas each. It reported no last backup
+on any of the six, no recurring jobs and an unavailable default backup
+target. No local exports were found in the checked Core and Network backup
+directories. A configured cloud schedule does not prove a successful upload.
+The owner can check [account backup history](https://account.ui.com/backups).
+We have no measured recovery time or verified restore point yet.
+
+Run `python -B tools/backup_status.py` with the existing Talos kubeconfig and
+PyYAML. It pins the cluster UID, checks the exact six claim associations
+and reports Longhorn health, target availability and last backup time.
+It exits nonzero on missing evidence or a read error. Even a successful
+run needs a freshness check, a matching set of six and a restore drill.
+This reads metadata only and cannot see account backups.
+
+## What to keep
+
+| Layer | Capture | What it recovers |
+| --- | --- | --- |
+| UniFi | Download a System Config export from Control Plane → Backups if offered. Also retain a Network export (`.unf`) if available. Check the owner account for actual completed cloud backups. | Portable configuration. A Network export alone does not recover console identity or other apps. |
+| Platform | Record the exact chart, image digest, values, Git revisions, internal DNS, network policies, storage class, versioned secret references and restore order. Keep the private mirror retrievable. | Rebuild the environment, including trust between pods, registry pulls, Access and connector provisioning. |
+| State | Capture all six claims in one coordinated window. Send the snapshot set to a separate encrypted off-cluster target. | Full software state at that checkpoint, including identity and data that application exports can omit. |
+
+Keep export files, private keys, backup credentials and any recovery secrets
+out of Git and support logs. Require a recoverable copy of the actual
+peer trust material in the approved secret store or a tested reissue process.
+Recover external pull and tunnel credentials from their issuing systems.
+Test that an independent recovery identity can read the retained backups.
+
+## Checkpoint and restore on 2026-12-20
+
+[`tools/checkpoint.py`](../tools/checkpoint.py) automates the offline
+checkpoint below and the isolated restore. It needs the Talos kubeconfig,
+Helm and PyYAML.
+
+```powershell
+python -B tools/checkpoint.py checkpoint --out C:\Users\<you>\.uos-checkpoints\<UTC id>
+python -B tools/checkpoint.py restore --namespace uos-restore --archive <that folder>
+python -B tools/checkpoint.py discard --namespace uos-restore
+```
+
+- **Checkpoint.** The tool records each role's identity first. It stops
+  the roles in dependency order: Network, Core and Identity, the tunnel,
+  RabbitMQ, then both databases. Next it streams each claim out of a
+  read-only helper pod as a numeric-owner POSIX tar. Last it restarts the
+  roles in reverse order and requires the same identities and counts.
+  Each tar is recorded by size, SHA-256 and a digest of every entry's
+  name, type, mode, owner, file time, link, content and extended
+  attributes. SELinux labels and directory times are left out because
+  the node assigns them.
+- **Restore.** The tool creates a new namespace with the source labels,
+  a plain default-deny policy and copies of `uos-auth` and `uos-pull`. It
+  writes each archive into a new claim and re-reads it against the
+  manifest. Then it installs the chart with the source values, minus the
+  Site Manager broker pins. The restored console must match the
+  checkpoint's identity and its site, device and admin counts. It has no
+  route to the internet, devices or the Office filter.
+- **Discard.** Deletes a restored namespace and the volumes its claims
+  retained. It refuses `uos-lab` and any namespace without the restore
+  label.
+
+| Measure | Result |
+| --- | --- |
+| Checkpoint `20261220T042422Z`, release revision 10 | 6 tars, 558 MB in all (Mongo 343 MB, PostgreSQL 96 MB) |
+| Live console offline | 1,122 s. The six copies ran one after another. They now run in parallel. |
+| Restore into `uos-restore` to a usable console | 364 s, identity and counts matched |
+| Site Manager after the checkpoint | Broker connected, all checks true |
+
+The archives hold database passwords, private keys and the console
+identity. They are kept on the operator workstation in a folder limited to
+the operator and SYSTEM. That is not yet an off-site copy. An off-site
+target with its own identity, as the etcd backup uses, is still needed.
+
+## Proposed first checkpoint
+
+1. Start with a daily recovery target and a checkpoint before each upgrade.
+   Record the checkpoint ID, UTC start, release, image digest and database
+   versions. Export UniFi configuration and verify its size and checksum.
+   Confirm a separate Longhorn backup target is online and has capacity,
+   encryption and a retention policy. Use a protected, independent copy for
+   longer retention. Plan an outage for this first consistent checkpoint.
+2. Fence device input, remote changes and UI writes. Stop Network, then
+   Core and Identity in a controlled window. Account for outstanding broker
+   work. Do not delete workloads with PVCs or let automation restart writers.
+   Optional logical copies at this point include PostgreSQL custom-format
+   dumps of `unifi-core`, `ulp-go` and `ulp-go-syslog` plus protected role
+   definitions, and MongoDB dumps of `ace` and `ace_stat`. PostgreSQL WAL
+   archiving was off. Point-in-time recovery is unproven.
+3. Stop the Mongo transport, RabbitMQ and both databases gracefully.
+   Confirm clean database shutdown and no writers. Capture
+   `state-split-{core,identity,network,rabbit,db,mongo}-0` while all six
+   are stable. The seventh pod, `split-tunnel`, has no claim. Use the
+   supported Longhorn snapshot procedure for the actual attachment state.
+   Hold the fence until the six snapshots are durable. Separate online
+   schedules cannot guarantee a shared application checkpoint.
+4. Resume the data services and broker, transport, Core and Identity, then
+   Network. Verify the configured console before lifting the fence.
+   Copy **those exact snapshots** off-cluster. Record the six backup IDs
+   and completion times. Mark partial sets unusable. Alert on an unavailable
+   target, missing volume, failed job or checkpoint older than the objective.
+
+## First restore drill
+
+Restore into an isolated environment with no route to Site Manager, devices,
+the public tunnel or the original databases. Preserve release and service
+names in a separate cluster if necessary. Restore six new volumes from
+the same checkpoint, bind the expected claims and restore trust material
+before any init process can generate a second identity. Use the same image
+and chart first. Bring up services in the order above. Verify database
+health, app connectivity, unchanged console identity, owner and role
+records, site and device counts, an authorized local login if available,
+and a restart. Test the portable export separately on a clean disposable
+console. Never run two connected copies of one console identity.
+
+Measure checkpoint age and time to usable service. Record any owner-only
+recovery step. Repeat monthly and before replacing either database. For
+real failover, first fence the old controller, then restore access and
+device routes to just one instance. Roll back by fencing the replacement
+before reactivating the original. Reconcile intervening writes first.
+
+See [UniFi backups](https://help.ui.com/hc/en-us/articles/360008976393-Backups-and-Migration-in-UniFi),
+[Longhorn backup and restore](https://longhorn.io/docs/1.12.0/snapshots-and-backups/backup-and-restore/),
+[PostgreSQL filesystem consistency](https://www.postgresql.org/docs/14/backup-file.html)
+and [MongoDB backups](https://www.mongodb.com/docs/manual/core/backups/).
+
+## Why these databases and what to test
+
+**PostgreSQL 14.25.** The installed image also contains 16.16. Core declares
+a dependency on PostgreSQL 14, and ULP requires 14 at least 14.19. The
+bundled cluster upgrade helper targets 9.6 → 14. The running data directory
+is major 14. Both [startup](../lab/db.sh) and the [shutdown hook](../lab/templates/statefulsets.yaml)
+select 14. Switching just the executable would strand the data.
+[Upstream support for 14 ended November 12, 2026](https://www.postgresql.org/support/versioning/).
+No vendor support extension has been established.
+
+Check each new vendor build for changed dependencies, data paths, client
+versions and migration units. In a restored clone, try a new 16 data
+directory with the required locales, roles and extensions. Use logical
+restore or run [pg_upgrade --check](https://www.postgresql.org/docs/16/pgupgrade.html)
+and migrate by copy. Keep the old data independent. Test startup, shutdown,
+schema migration, login, Identity, backup and another vendor upgrade.
+Preserve the original image and 14 volumes until rollback has been proved.
+
+**PostgreSQL 16 trial on 2026-12-20.** [`experiments/databases/pg16.py`](../experiments/databases/pg16.py)
+ran `pg_upgrade --copy` from 14.25 to the image's 16.16 on the restored
+console and kept the old cluster as `main14`. Chart 0.4.7 picks its
+binaries from `PG_VERSION`. Core started. Identity did not. ULP 6.0.24
+failed its schema sync with `trailing junk after parameter at or near
+"$1AND"`. PostgreSQL 15 and later reject a parameter that runs straight
+into a keyword, and that query in the vendor binary does exactly that. The tool's
+`--rollback` restored `main14`. The console then matched the checkpoint's
+identity exactly, including the PostgreSQL system identifier. Moving to
+16 must wait for a ULP build with that query fixed. It cannot be fixed
+from outside the image.
+
+**MongoDB 3.6.23.** The live configuration and [Network launcher](../lab/network/network.sh)
+already set `db.mongo.local=false`. Network connects to loopback port
+27117 for `ace` and `ace_stat`. Its authenticated transport reaches a
+separate Mongo pod and volume. The launcher validates those addresses on
+every boot. Changing them only in the console risks a failed restart.
+The vendor package dependency on a local server in the 3.6 to below 5
+range does not establish a remote server compatibility matrix.
+
+[MongoDB 3.6 reached end of life in 2021](https://www.mongodb.com/legal/support-policy/lifecycles).
+Prioritize an independently maintained backend in a clone.
+[Network 9.0.118 release notes](https://community.ui.com/releases/UniFi-Network-Application-9-0-118/72fa9862-3c4f-4e9b-a028-4fc7a0b2ba28)
+identify 8.0 as a candidate for standalone Network. Compatibility with
+this exact UOS build still needs proof. Start with a fresh engine and
+application-level restore. Never attach a 3.6 data directory to 8.0.
+[In-place upgrades require successive major versions](https://www.mongodb.com/docs/manual/release-notes/8.0-upgrade-standalone/).
+Check indexes, statistics, historical data, auth, TLS, backup and restart.
+For a replica set, test driver discovery of every advertised member and
+primary failover. A single loopback proxy cannot provide that by itself.
+Separate the version change from any high-availability redesign.

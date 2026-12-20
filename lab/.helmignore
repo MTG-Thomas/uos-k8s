@@ -1,0 +1,6 @@
+compose.yaml
+*.pyc
+__pycache__/
+core/__pycache__/
+.git/
+*.tgz

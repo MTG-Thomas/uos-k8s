@@ -1,0 +1,35 @@
+{{- $split := eq .Values.layout "split" }}
+{{- $links := .Files.Get "split/links.json" | fromJson }}
+{{- range $name := ternary (keys $links | sortAlpha) (list "app" "db" "mongo") $split }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $.Release.Name }}-{{ $name }}
+  labels:
+    {{- include "direct.labels" $ | nindent 4 }}
+spec:
+  clusterIP: None
+  {{- if and $split (not (has $name (list "db" "mongo"))) }}
+  # Clients must be able to contact the bridge during mutual startup.
+  publishNotReadyAddresses: true
+  {{- end }}
+  selector:
+    {{- include "direct.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $name }}
+  ports:
+    {{- if eq $name "db" }}
+    - { name: postgres, port: 5432 }
+    {{- else if eq $name "mongo" }}
+    - { name: mongodb-tls, port: 27117 }
+    {{- else if $split }}
+    {{- range $port, $_ := index $links $name }}
+    - { name: peer-{{ $port }}, port: {{ $port }} }
+    {{- end }}
+    {{- if eq $name "core" }}
+    - { name: https, port: 443 }
+    {{- end }}
+    {{- else }}
+    - { name: https, port: 443 }
+    {{- end }}
+{{- end }}

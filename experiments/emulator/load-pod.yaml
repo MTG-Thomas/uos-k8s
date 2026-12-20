@@ -1,0 +1,81 @@
+# Load generator for a restored, isolated console only. Apply with
+# `-n <restore namespace>` after replacing IMAGE with the release's image.
+# The pod can reach only Network's inform port and DNS.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: emu-load
+  labels:
+    app.kubernetes.io/name: emu-load
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  imagePullSecrets: [{name: uos-pull}]
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - {key: bifrost.example.org/workload, operator: NotIn, values: [ci]}
+              - {key: node-role.kubernetes.io/control-plane, operator: DoesNotExist}
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65534
+    runAsGroup: 65534
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: load
+      image: IMAGE
+      command: ["sleep", "infinity"]
+      env:
+        - {name: HOME, value: /work}
+        - {name: PYTHONPATH, value: /work/site}
+      resources:
+        requests: {cpu: 250m, memory: 256Mi}
+        limits: {memory: 1Gi}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: [ALL]}
+      volumeMounts:
+        - {name: work, mountPath: /work}
+        - {name: tmp, mountPath: /tmp}
+  volumes:
+    - {name: work, emptyDir: {sizeLimit: 512Mi}}
+    - {name: tmp, emptyDir: {sizeLimit: 64Mi}}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: emu-load
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: emu-load}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/component: network}
+      ports: [{protocol: TCP, port: 8080}]
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: emu-load-to-network
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/component: network}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: emu-load}
+      ports: [{protocol: TCP, port: 8080}]

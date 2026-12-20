@@ -1,0 +1,52 @@
+{{- if eq .Values.layout "split" }}
+{{- $links := .Files.Get "split/links.json" | fromJson }}
+{{- range $name, $listeners := $links }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $.Release.Name }}-{{ $name }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "direct.labels" $ | nindent 6 }}
+      app.kubernetes.io/component: {{ $name }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    {{- range $port, $link := $listeners }}
+    - ports: [{protocol: TCP, port: {{ $port }}}]
+      from:
+        {{- range $src := $link.from }}
+        - podSelector:
+            matchLabels:
+              {{- include "direct.labels" $ | nindent 14 }}
+              app.kubernetes.io/component: {{ $src }}
+        {{- end }}
+    {{- end }}
+  {{- if has $name (list "db" "mongo" "rabbit") }}
+  egress: []
+  {{- else }}
+  egress:
+    {{- range $dst, $ports := $links }}
+    {{- range $port, $link := $ports }}
+    {{- if has $name $link.from }}
+    - ports: [{protocol: TCP, port: {{ $port }}}]
+      to:
+        - podSelector:
+            matchLabels:
+              {{- include "direct.labels" $ | nindent 14 }}
+              app.kubernetes.io/component: {{ $dst }}
+    {{- end }}
+    {{- end }}
+    {{- end }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+  {{- end }}
+{{- end }}
+{{- end }}

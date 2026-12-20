@@ -1,0 +1,126 @@
+{{- $pin := .Files.Get "release.json" | mustFromJson -}}
+{{- if ne $pin.release.version .Chart.AppVersion }}{{ fail "release.json and appVersion disagree" }}{{ end -}}
+{{- $repo := required "Set image.repository to your private mirror of the verified image" .Values.image.repository -}}
+{{- $image := printf "%s@%s" $repo $pin.manifest -}}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: uos-{{ .Release.Name }}
+spec:
+  serviceName: uos-{{ .Release.Name }}-peer
+  replicas: 1
+  updateStrategy:
+    type: OnDelete
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: uos
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: uos
+        app.kubernetes.io/instance: {{ .Release.Name | quote }}
+        app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      hostUsers: false
+      runtimeClassName: {{ .Values.runtimeClassName | quote }}
+      nodeSelector:
+        kubernetes.io/os: linux
+        kubernetes.io/arch: amd64
+      terminationGracePeriodSeconds: 180
+      {{- with .Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- range . }}
+        - name: {{ . | quote }}
+        {{- end }}
+      {{- end }}
+      initContainers:
+        - name: seed
+          image: {{ $image | quote }}
+          command:
+            - /bin/bash
+            - -ec
+            - |
+              {{- .Files.Get "files/seed.sh" | nindent 14 }}
+          volumeMounts:
+            - {name: state, mountPath: /state}
+      containers:
+        - name: console
+          image: {{ $image | quote }}
+          command:
+            - /bin/bash
+            - -ec
+            - |
+              {{- .Files.Get "files/start.sh" | nindent 14 }}
+          env:
+            - {name: container, value: "oci"}
+            - {name: APP_MODEL, value: UOSSERVER}
+            - {name: APP_VERSION, value: {{ .Chart.AppVersion | quote }}}
+            - {name: PRODUCT_NAME, value: "UniFi OS Server"}
+            - {name: FIRMWARE_PLATFORM, value: linux-x64}
+          ports:
+            - {name: https, containerPort: 443}
+            - {name: inform, containerPort: 8080}
+            - {name: stun, containerPort: 3478, protocol: UDP}
+          startupProbe:
+            exec:
+              command:
+                - /bin/bash
+                - -ec
+                - |
+                  test "$(curl -ksS --max-time 4 -o /dev/null -w '%{http_code}' https://127.0.0.1/api/ping)" = 200
+            periodSeconds: 10
+            timeoutSeconds: 6
+            failureThreshold: 90
+          readinessProbe:
+            exec:
+              command:
+                - /bin/bash
+                - -ec
+                - |
+                  systemctl is-active --quiet unifi-core.service
+                  systemctl is-active --quiet unifi.service
+                  test "$(curl -ksS --max-time 4 -o /dev/null -w '%{http_code}' https://127.0.0.1/api/ping)" = 200
+                  : > /dev/tcp/127.0.0.1/8080
+            periodSeconds: 10
+            timeoutSeconds: 8
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/usr/bin/systemctl", "--no-block", "halt"]
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - {name: state, subPath: console/data, mountPath: /data}
+            - {name: state, subPath: console/persistent, mountPath: /persistent}
+            - {name: state, subPath: console/srv, mountPath: /srv}
+            - {name: state, subPath: console/log, mountPath: /var/log}
+            - {name: state, subPath: console/unifi, mountPath: /var/lib/unifi}
+            - {name: state, subPath: console/mongodb, mountPath: /var/lib/mongodb}
+            - {name: state, subPath: console/rabbitmq, mountPath: /var/lib/rabbitmq}
+            - {name: state, subPath: console/ssl, mountPath: /etc/rabbitmq/ssl}
+            - {name: state, subPath: console/machine-id, mountPath: /etc/machine-id, readOnly: true}
+            - {name: state, subPath: console/machine-id, mountPath: /var/lib/dbus/machine-id, readOnly: true}
+            - {name: run, mountPath: /run}
+            - {name: tmp, mountPath: /tmp}
+            - {name: unifi-tmp, mountPath: /var/opt/unifi/tmp}
+      volumes:
+        - name: run
+          emptyDir: {medium: Memory, sizeLimit: 256Mi}
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 512Mi}
+        - name: unifi-tmp
+          emptyDir: {medium: Memory, sizeLimit: 64Mi}
+  volumeClaimTemplates:
+    - metadata:
+        name: state
+      spec:
+        accessModes: [ReadWriteOncePod]
+        {{- with .Values.storage.className }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.storage.size | quote }}

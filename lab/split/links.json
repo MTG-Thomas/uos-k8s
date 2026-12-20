@@ -1,0 +1,30 @@
+{
+  "core": {
+    "21081": {"to": 11081, "from": ["identity", "network"]},
+    "21051": {"to": 11051, "from": ["network"]},
+    "20443": {"to": 443, "from": ["network"]},
+    "21082": {"to": "jwks", "from": ["identity", "network"]},
+    "21090": {"to": "notify", "from": ["identity", "network"]}
+  },
+  "identity": {
+    "19080": {"to": 9080, "from": ["core", "network"]},
+    "19081": {"to": "rpc", "from": ["core"]}
+  },
+  "network": {
+    "18080": {"to": 8080, "from": ["core"]},
+    "18081": {"to": 8081, "from": ["core", "identity"]}
+  },
+  "rabbit": {
+    "15672": {"to": 5672, "from": ["network"]},
+    "15673": {"to": "ca", "from": ["network"]}
+  },
+  "tunnel": {
+    "37117": {"to": 27117, "from": ["network"]}
+  },
+  "db": {
+    "5432": {"from": ["core", "identity"]}
+  },
+  "mongo": {
+    "27117": {"from": ["tunnel"]}
+  }
+}

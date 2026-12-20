@@ -1,0 +1,25 @@
+{{- if not (has .Values.layout (list "grouped" "split")) }}
+{{- fail "Choose grouped or split at installation" }}
+{{- end }}
+{{- $other := ternary "app" "core" (eq .Values.layout "split") }}
+{{- $otherName := printf "%s-%s" .Release.Name $other }}
+{{- if or (lookup "apps/v1" "StatefulSet" .Release.Namespace $otherName) (lookup "v1" "PersistentVolumeClaim" .Release.Namespace (printf "state-%s-0" $otherName)) }}
+{{- fail "Use a new release and fresh storage when changing layout" }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-scripts
+  labels:
+    {{- include "direct.labels" . | nindent 4 }}
+data:
+{{- if eq .Values.layout "split" }}
+  bridge.py: |
+    {{- .Files.Get "split/bridge.py" | nindent 4 }}
+  links.json: |
+    {{- .Files.Get "split/links.json" | nindent 4 }}
+{{- end }}
+{{- range $path, $_ := .Files.Glob "{db.sh,core/*.sh,core/*.py,identity/*.sh,network/*.sh}" }}
+  {{ replace "/" "-" $path }}: |
+    {{- $.Files.Get $path | nindent 4 }}
+{{- end }}

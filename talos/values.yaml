@@ -1,0 +1,21 @@
+# Talos lab only. The digest and private pull Secret are supplied by Bifrost Infra.
+layout: split
+credentials: uos-auth
+storageClass: longhorn-replicated-2
+storage:
+  core: 1Gi
+  db: 1Gi
+  identity: 1Gi
+  mongo: 2Gi
+  network: 1Gi
+  rabbit: 1Gi
+requiredNodeExpressions:
+  - key: node.longhorn.io/create-default-disk
+    operator: In
+    values: ["true"]
+  - key: bifrost.example.org/workload
+    operator: NotIn
+    values: ["ci"]
+  - key: node-role.kubernetes.io/control-plane
+    operator: DoesNotExist
+spreadAcrossHosts: true

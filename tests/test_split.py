@@ -1,0 +1,356 @@
+"""The five bridges share a connection contract, never a network or data volume."""
+
+import json
+from pathlib import Path
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+import yaml
+
+from lab.split import bridge
+
+ROOT = Path(__file__).resolve().parents[1]
+LAB = ROOT / "lab"
+ROLES = {"db", "mongo", "core", "identity", "network", "tunnel", "rabbit"}
+REPO = "example.test/vendor/uos"
+COMPONENT = "app.kubernetes.io/component"
+
+
+def render(layout, chart=LAB, *options):
+    return subprocess.run(
+        [
+            "helm",
+            "template",
+            "test",
+            str(chart),
+            "--kube-version",
+            "1.35.0",
+            "--set-string",
+            f"repository={REPO},credentials=test-auth,layout={layout}",
+            *options,
+        ],
+        capture_output=True,
+        text=True,
+    )
+
+
+class SplitTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        rendered = render("split")
+        if rendered.returncode:
+            raise RuntimeError(rendered.stderr)
+        cls.objects = {
+            (doc["kind"], doc["metadata"]["name"].removeprefix("test-")): doc
+            for doc in yaml.safe_load_all(rendered.stdout)
+        }
+
+    def test_network_gets_more_memory_and_others_keep_defaults(self):
+        for role in ROLES:
+            pod = self.objects["StatefulSet", role]["spec"]["template"]["spec"]
+            resources = pod["containers"][0]["resources"]
+            expected = (
+                {"requests": {"cpu": "500m", "memory": "2Gi"}, "limits": {"memory": "3Gi"}}
+                if role == "network"
+                else {"requests": {"cpu": "100m", "memory": "256Mi"}, "limits": {"memory": "2Gi"}}
+            )
+            self.assertEqual(resources, expected, role)
+        custom = render("split", LAB, "--set", "resources.db.limits.memory=3Gi")
+        db = next(
+            d for d in yaml.safe_load_all(custom.stdout)
+            if d["kind"] == "StatefulSet" and d["metadata"]["name"] == "test-db"
+        )
+        self.assertEqual(
+            db["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"],
+            {"memory": "3Gi"},
+        )
+
+    def test_layout_and_projections(self):
+        locked = json.loads((ROOT / "charts/uos/release.json").read_text())
+        self.assertNotEqual(render("typo").returncode, 0)
+        self.assertEqual(len(self.objects), 22)
+        config = self.objects["ConfigMap", "scripts"]["data"]
+        for file in ("links.json", "bridge.py"):
+            self.assertEqual(
+                config[file].strip(), (LAB / "split" / file).read_text().strip()
+            )
+        for role in ROLES:
+            spec = self.objects["StatefulSet", role]["spec"]
+            self.assertEqual(spec["replicas"], 1)
+            self.assertEqual(
+                len(spec.get("volumeClaimTemplates", [])), int(role != "tunnel")
+            )
+            pod = spec["template"]["spec"]
+            self.assertFalse(pod["automountServiceAccountToken"])
+            self.assertFalse(pod.get("hostNetwork"))
+            self.assertEqual([c["name"] for c in pod["containers"]], [role])
+            container = pod["containers"][0]
+            self.assertIn("readinessProbe", container)
+            self.assertFalse(container.get("securityContext", {}).get("privileged"))
+            self.assertEqual(container["image"], REPO + "@" + locked["manifest"])
+            projected = set()
+            for volume in pod["volumes"]:
+                self.assertTrue(
+                    {"secret", "configMap", "emptyDir"}.intersection(volume)
+                )
+                if "secret" in volume:
+                    secret = volume["secret"]
+                    self.assertEqual(secret["defaultMode"], 0o400)
+                    projected.update(item["key"] for item in secret["items"])
+            expected = {
+                "core": {"core"},
+                "identity": {"ulp"},
+                "db": {"core", "ulp"},
+                "mongo": {"ca.crt", "server.pem"},
+                "tunnel": {"ca.crt", "client.pem"},
+            }.get(role, set())
+            if role not in ("db", "mongo"):
+                expected.update({"bridge.crt", role + ".pem"})
+                self.assertEqual(
+                    container["command"][:3], ["python3", "-u", "/bridge/bridge.py"]
+                )
+            self.assertEqual(projected, expected)
+
+    def test_script_mounts_survive_configmap_rotation(self):
+        expected = {
+            "mongo": {"database.sh", "mongo-ready.sh"},
+            "core": {"start.sh", "launch.py", "manager.py", "ready.sh"},
+            "identity": {"start.sh", "ready.sh"},
+            "network": {"network.sh", "check-mongo.sh", "ready.sh"},
+            "tunnel": {"tunnel.sh"},
+            "rabbit": {"rabbit.sh"},
+        }
+        for layout in ("split", "grouped"):
+            docs = list(yaml.safe_load_all(render(layout).stdout))
+            data = next(doc["data"] for doc in docs if doc["kind"] == "ConfigMap")
+            seen = set()
+            for doc in docs:
+                if doc["kind"] != "StatefulSet":
+                    continue
+                pod = doc["spec"]["template"]["spec"]
+                volumes = {v["name"]: v for v in pod["volumes"]}
+                for container in pod["containers"]:
+                    role = container["name"]
+                    seen.add(role)
+                    mounts = container["volumeMounts"]
+                    mount = next(m for m in mounts if m["mountPath"] == "/lab")
+                    self.assertNotIn("subPath", mount)
+                    self.assertTrue(mount["readOnly"])
+                    items = volumes[mount["name"]]["configMap"]["items"]
+                    if role == "db":
+                        self.assertIn({"key": "db.sh", "path": "db.sh"}, items)
+                        continue
+                    self.assertEqual({i["path"] for i in items}, expected[role])
+                    folder = role if role in {"core", "identity"} else "network"
+                    for item in items:
+                        source = LAB / folder / item["path"]
+                        self.assertEqual(
+                            data[item["key"]].strip(), source.read_text().strip()
+                        )
+            self.assertEqual(seen, ROLES)
+
+    def test_broker_aliases_change_only_split_core(self):
+        addresses = ["1.1.1.1", "8.8.8.8"]
+        result = render(
+            "split", LAB, "--set-json", "siteManagerMqttIPv4=" + json.dumps(addresses)
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        objects = {
+            (o["kind"], o["metadata"]["name"].removeprefix("test-")): o
+            for o in yaml.safe_load_all(result.stdout)
+        }
+        pod = objects["StatefulSet", "core"]["spec"]["template"]["spec"]
+        self.assertEqual(
+            pod.pop("hostAliases"),
+            [
+                {
+                    "ip": ip,
+                    "hostnames": [
+                        "nca-iot-us-west-2.svc.ui.com",
+                        "a1ewuiz2p7wdvw-ats.iot.us-west-2.amazonaws.com",
+                    ],
+                }
+                for ip in addresses
+            ],
+        )
+        self.assertEqual(objects, self.objects)
+
+    def test_reject_invalid_broker_overrides(self):
+        for layout, addresses in (
+            ("grouped", ["1.1.1.1"]),
+            ("split", ["1.1.1.1", "1.1.1.1"]),
+            ("split", ["1.1.1.1", "8.8.8.8", "8.8.4.4"]),
+            ("split", ["10.96.0.10"]),
+            ("split", ["169.254.169.254"]),
+            ("split", ["example.com"]),
+            ("split", ["::1"]),
+        ):
+            with self.subTest(layout=layout, addresses=addresses):
+                result = render(
+                    layout,
+                    LAB,
+                    "--set-json",
+                    "siteManagerMqttIPv4=" + json.dumps(addresses),
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("siteManagerMqttIPv4", result.stderr)
+
+    def test_core_readiness_stays_off_the_internal_api(self):
+        # :11081/api/system waits on Network and stalled 40 s every ~15 minutes.
+        script = "\n".join(
+            line for line in (LAB / "core/ready.sh").read_text().splitlines()
+            if not line.lstrip().startswith("#")
+        )
+        self.assertNotIn("11081", script)
+        self.assertIn("--max-time 3 https://127.0.0.1/api/system", script)
+        self.assertIn("--max-time 3 -o /dev/null -w '%{http_code}' https://127.0.0.1/api/ping", script)
+
+    def test_launcher_edit_only_rolls_its_owner(self):
+        with TemporaryDirectory() as directory:
+            chart = shutil.copytree(LAB, Path(directory) / "lab")
+            with (chart / "network/network.sh").open("a") as launcher:
+                launcher.write("\n# test change\n")
+            result = render("split", chart)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            changed = set()
+            for obj in yaml.safe_load_all(result.stdout):
+                if obj["kind"] != "StatefulSet":
+                    continue
+                role = obj["metadata"]["name"].removeprefix("test-")
+                original = self.objects["StatefulSet", role]
+
+                def checksum(sts):
+                    return sts["spec"]["template"]["metadata"]["annotations"][
+                        "checksum/scripts"
+                    ]
+
+                if checksum(original) != checksum(obj):
+                    changed.add(role)
+            self.assertEqual(changed, {"network"})
+
+    def test_closed_service_graph(self):
+        ingress, egress = set(), set()
+        for role in ROLES:
+            service = self.objects["Service", role]["spec"]
+            policy = self.objects["NetworkPolicy", role]["spec"]
+            selector = self.objects["StatefulSet", role]["spec"]["selector"][
+                "matchLabels"
+            ]
+            self.assertEqual(policy["podSelector"]["matchLabels"], selector)
+            self.assertEqual(service["selector"], selector)
+            self.assertEqual(service["clusterIP"], "None")
+            self.assertEqual(policy["policyTypes"], ["Ingress", "Egress"])
+            self.assertEqual(
+                service.get("publishNotReadyAddresses", False),
+                role not in ("db", "mongo"),
+            )
+            for direction in ("ingress", "egress"):
+                for rule in policy[direction]:
+                    for peer in rule.get("from", rule.get("to")):
+                        if "namespaceSelector" in peer:
+                            self.assertEqual(direction, "egress")
+                            self.assertEqual(
+                                peer["namespaceSelector"]["matchLabels"],
+                                {"kubernetes.io/metadata.name": "kube-system"},
+                            )
+                            self.assertEqual(
+                                peer["podSelector"]["matchLabels"],
+                                {"k8s-app": "kube-dns"},
+                            )
+                            self.assertEqual({p["port"] for p in rule["ports"]}, {53})
+                            continue
+                        labels = peer["podSelector"]["matchLabels"]
+                        self.assertEqual(labels["app.kubernetes.io/instance"], "test")
+                        for item in rule["ports"]:
+                            self.assertEqual(item["protocol"], "TCP")
+                            if direction == "ingress":
+                                ingress.add((labels[COMPONENT], role, item["port"]))
+                            else:
+                                egress.add((role, labels[COMPONENT], item["port"]))
+        self.assertEqual(ingress, egress)
+        self.assertEqual(
+            ingress,
+            {
+                ("core", "db", 5432),
+                ("identity", "db", 5432),
+                ("tunnel", "mongo", 27117),
+                ("core", "network", 18080),
+                ("core", "network", 18081),
+                ("identity", "network", 18081),
+                ("core", "identity", 19080),
+                ("core", "identity", 19081),
+                ("identity", "core", 21081),
+                ("identity", "core", 21082),
+                ("identity", "core", 21090),
+                ("network", "core", 21081),
+                ("network", "core", 21051),
+                ("network", "core", 21082),
+                ("network", "core", 21090),
+                ("network", "core", 20443),
+                ("network", "identity", 19080),
+                ("network", "rabbit", 15672),
+                ("network", "rabbit", 15673),
+                ("network", "tunnel", 37117),
+            },
+        )
+
+
+class BridgeTest(unittest.TestCase):
+    def test_unavailable_peer_does_not_crash_core(self):
+        with patch.object(bridge.http.client, "HTTPConnection") as http:
+            response = http.return_value.getresponse.return_value
+            response.status = 200
+            for data in (
+                b"null",
+                b"[]",
+                b'{"meta":null}',
+                b'{"meta":{"server_running":"false"}}',
+            ):
+                response.read.return_value = data
+                self.assertFalse(bridge.available(8081, "/status"))
+            response.read.return_value = b'{"meta":{"server_running":true}}'
+            self.assertTrue(bridge.available(8081, "/status"))
+            response.read.return_value = b'["not a manifest"]'
+            self.assertFalse(bridge.available(9080, "/api/v2/info"))
+
+    def test_status_relay_reads_only_status(self):
+        self.assertEqual(
+            bridge.status_of(b'READY=1\nSTATUS={"a":1}\nSTATUS={"a":2}'), b'{"a":2}'
+        )
+        self.assertIsNone(bridge.status_of(b"WATCHDOG=1"))
+        with self.assertRaises(UnicodeDecodeError):
+            bridge.status_of(b"STATUS=\xff")
+
+    def test_status_sender_role(self):
+        self.assertEqual(bridge.role_of({"subjectAltName": (("DNS", "network.uos"),)}), "network")
+        self.assertIsNone(bridge.role_of({"subjectAltName": (("DNS", "x.example"),)}))
+        self.assertIsNone(
+            bridge.role_of({"subjectAltName": (("DNS", "a.uos"), ("DNS", "b.uos"))})
+        )
+        self.assertIsNone(bridge.role_of(None))
+
+    def test_role_matching(self):
+        cert = {"subjectAltName": (("DNS", "core.uos"),)}
+        self.assertTrue(bridge.allowed(cert, ["core"]))
+        self.assertFalse(bridge.allowed(cert, ["network"]))
+        self.assertFalse(bridge.allowed({}, ["core"]))
+
+    def test_public_files_only(self):
+        key = dict(kty="RSA", n="public", e="AQAB", alg="RS256", kid="test", use="sig")
+        data = json.dumps({"keys": [key]}).encode()
+        self.assertEqual(bridge.validate("jwks", data), data)
+        for sample in (
+            b'{"keys":[]}',
+            b"null",
+            b'{"keys":[null]}',
+            b'{"keys":true}',
+            json.dumps({"keys": [dict(key, d="private")]}).encode(),
+            b"x" * (bridge.LIMIT + 1),
+        ):
+            with self.assertRaises(ValueError):
+                bridge.validate("jwks", sample)
+        with self.assertRaises(ValueError):
+            bridge.validate("ca", b"-----BEGIN PRIVATE KEY-----")

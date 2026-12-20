@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["image", "storage", "runtimeClassName", "resources"],
+  "properties": {
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "pullSecrets"],
+      "properties": {
+        "repository": {"type": "string", "pattern": "^$|^[a-z0-9][a-z0-9.-]*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+$"},
+        "pullSecrets": {"type": "array", "items": {"type": "string", "minLength": 1}}
+      }
+    },
+    "runtimeClassName": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"},
+    "storage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["size", "className"],
+      "properties": {
+        "className": {"type": "string"},
+        "size": {"type": "string", "pattern": "^[1-9][0-9]*(Gi|Ti)$"}
+      }
+    },
+    "resources": {"type": "object"}
+  }
+}

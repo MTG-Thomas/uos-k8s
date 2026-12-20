@@ -1,0 +1,404 @@
+{
+  "archiveSha256": "7c25567f62f111615ac19ebcd0239557134264e911497eff587ee185c3619862",
+  "command": [
+    "/root/uos-entrypoint.sh"
+  ],
+  "config": "sha256:e3ce38710d9f16b6b73a370071dedf86d0e7437f5063eef26183ca0c00742f0d",
+  "enabled": {
+    "getty.target.wants/getty@tty1.service": "/usr/lib/systemd/system/getty@.service",
+    "multi-user.target.wants/ca-certificates-java.service": "/usr/lib/systemd/system/ca-certificates-java.service",
+    "multi-user.target.wants/cron.service": "/usr/lib/systemd/system/cron.service",
+    "multi-user.target.wants/epmd.service": "/usr/lib/systemd/system/epmd.service",
+    "multi-user.target.wants/fluent-bit-audit.service": "/usr/lib/systemd/system/fluent-bit-audit.service",
+    "multi-user.target.wants/networkd-dispatcher.service": "/usr/lib/systemd/system/networkd-dispatcher.service",
+    "multi-user.target.wants/nginx.service": "/usr/lib/systemd/system/nginx.service",
+    "multi-user.target.wants/postgresql.service": "/usr/lib/systemd/system/postgresql.service",
+    "multi-user.target.wants/rabbitmq-server.service": "/usr/lib/systemd/system/rabbitmq-server.service",
+    "multi-user.target.wants/remote-fs.target": "/usr/lib/systemd/system/remote-fs.target",
+    "multi-user.target.wants/smartmontools.service": "/usr/lib/systemd/system/smartmontools.service",
+    "multi-user.target.wants/snmpd.service": "/usr/lib/systemd/system/snmpd.service",
+    "multi-user.target.wants/ubnt-dpkg-restore.service": "/usr/lib/systemd/system/ubnt-dpkg-restore.service",
+    "multi-user.target.wants/ucs-agent.service": "/usr/lib/systemd/system/ucs-agent.service",
+    "multi-user.target.wants/ulp-go.service": "/usr/lib/systemd/system/ulp-go.service",
+    "multi-user.target.wants/unifi-audit-protect.service": "/usr/lib/systemd/system/unifi-audit-protect.service",
+    "multi-user.target.wants/unifi-core.service": "/usr/lib/systemd/system/unifi-core.service",
+    "multi-user.target.wants/unifi-directory.service": "/usr/lib/systemd/system/unifi-directory.service",
+    "multi-user.target.wants/unifi-identity-update.service": "/usr/lib/systemd/system/unifi-identity-update.service",
+    "multi-user.target.wants/unifi.service": "/usr/lib/systemd/system/unifi.service",
+    "multi-user.target.wants/uos-agent.service": "/usr/lib/systemd/system/uos-agent.service",
+    "multi-user.target.wants/uos-discovery-client.service": "/etc/systemd/system/uos-discovery-client.service",
+    "postgresql.service.wants/postgresql-cluster@14-apps.service": "/usr/lib/systemd/system/postgresql-cluster@.service",
+    "sockets.target.wants/audit-shipper.socket": "/usr/lib/systemd/system/audit-shipper.socket",
+    "sockets.target.wants/epmd.socket": "/usr/lib/systemd/system/epmd.socket",
+    "sysinit.target.wants/systemd-pstore.service": "/usr/lib/systemd/system/systemd-pstore.service",
+    "timers.target.wants/apt-daily-upgrade.timer": "/lib/systemd/system/apt-daily-upgrade.timer",
+    "timers.target.wants/apt-daily.timer": "/lib/systemd/system/apt-daily.timer",
+    "timers.target.wants/dpkg-db-backup.timer": "/lib/systemd/system/dpkg-db-backup.timer",
+    "timers.target.wants/fstrim.timer": "/lib/systemd/system/fstrim.timer",
+    "timers.target.wants/logrotate.timer": "/usr/lib/systemd/system/logrotate.timer",
+    "timers.target.wants/unifi-audit-cleanup.timer": "/usr/lib/systemd/system/unifi-audit-cleanup.timer"
+  },
+  "files": {
+    "etc/default/postgresql/14-apps": "a785775f67aa877ed6867cb11a2269de2ed9e729b82f0fd979157300fce457e5",
+    "etc/default/postgresql/14-main": "61f91d00e3e5f702b2241a5c7b7f5bb249032bc376978441a28dd9cf5e3db9cc",
+    "etc/default/unifi": "69f673a43097dc260c9bb1f99f1f0925239f97ce3700d4ca6406dfb4ed3aff8c",
+    "etc/systemd/system/fluent-bit-audit.service.d/10-disable-sandboxing.conf": "ae3f3ad37226efb5afc8d5299a6c44d1b48ba2bda91036f58115a6e57136ea93",
+    "etc/systemd/system/rabbitmq-server.service.d/50-uos-cert-init.conf": "01c540265e652924d30df4446da801a117c273361c7c46ca0c054f0554f2fba0",
+    "etc/systemd/system/uos-discovery-client.service": "e34a3ee42d36866e3901f0bd5037dc9aed442d0dbfd0cea268777bb15ebb1b4e",
+    "root/uos-entrypoint.sh": "e2f524524dce5d1b48c491a1d6ff77c2a72fec386f0a5012bd30c83821460637",
+    "usr/lib/systemd/system/fluent-bit-audit.service": "da4c3af3d51876ae1d5895b2e3c224bf1db1286227500a5f7141d2de32dc8593",
+    "usr/lib/systemd/system/nginx-debug.service": "2335d6abfda03351f4937c3e30006619d24d1cc5047d4005070e9918c0893de9",
+    "usr/lib/systemd/system/nginx.service": "318882e599042c4cf8522862f5c22413ded398260c81bda590f524441480c0b0",
+    "usr/lib/systemd/system/nginx.service.d/memory.conf": "d7f12a7a5dd2905ab6803145d45f0fa498184519d0cd290f3e4d6bae05bc3adb",
+    "usr/lib/systemd/system/nginx.service.d/stale-config-cleanup.conf": "d301f300f9e479761ec012db933a0394658843b5abfe235302a43fc956e12a27",
+    "usr/lib/systemd/system/nginx.service.d/uos-cgl-group.conf": "link:../uos-cgl-group.conf",
+    "usr/lib/systemd/system/postgresql-cluster-14-main-upgrade.service": "55418a3de6ac796d6482f44e088284fb2d29eca4c9923b19f81d55e71ec81d0e",
+    "usr/lib/systemd/system/postgresql-cluster-14-protect-cleanup.service.d/protect-cgl-group.conf": "link:../unifi-protect.service.d/protect-cgl-group.conf",
+    "usr/lib/systemd/system/postgresql-cluster-14-protect-migrate.service.d/protect-cgl-group.conf": "link:../unifi-protect.service.d/protect-cgl-group.conf",
+    "usr/lib/systemd/system/postgresql-cluster-14-protect-upgrade.service.d/protect-cgl-group.conf": "link:../unifi-protect.service.d/protect-cgl-group.conf",
+    "usr/lib/systemd/system/postgresql-cluster@.service": "641e5239fb7b5abdefb1c7558ab42fb4a04117d89d50ed52c52394c846ecf92d",
+    "usr/lib/systemd/system/postgresql-cluster@14-apps.service.d/limits.conf": "c27e21dd6eb8c4817c56e8ac98ae594a16296d1514d47a3da0ac3b7d42ce4115",
+    "usr/lib/systemd/system/postgresql-cluster@14-main.service.d/cluster-upgrade.conf": "49a5d80d1bf9190a28bc5e19bf51efc31981731f1006daa69c003d76c894711f",
+    "usr/lib/systemd/system/postgresql-cluster@14-main.service.d/uos-cgl-group.conf": "link:../uos-cgl-group.conf",
+    "usr/lib/systemd/system/postgresql-cluster@14-protect.service.d/protect-cgl-group.conf": "link:../unifi-protect.service.d/protect-cgl-group.conf",
+    "usr/lib/systemd/system/postgresql.service": "3670a6eba171d9402075bb0a56a0a52cf2f5be652b43486db744defa7cdb0be3",
+    "usr/lib/systemd/system/postgresql@.service": "ac9bf71c90ca096a55e73b6c4a7ea08c6c8159eee10db60642a9058d67d6668e",
+    "usr/lib/systemd/system/postgresql@.service.d/uos-server-conf.conf": "d85aabda0314b504f06804a98b626e3d4fc3ae0213f0175f3a2d9d4cd3790138",
+    "usr/lib/systemd/system/postgresql@14-apps.service.d/limits.conf": "d24845d9d28c0792f241dbdbde1cd3d7a0580acf0dcb6cd7d66a2cec224451f8",
+    "usr/lib/systemd/system/postgresql@14-apps.service.d/tasks-max.conf": "18f42c4d4875350b284cec1542766dbff4253c8e8d43dfa9a9f67d2f70e806b1",
+    "usr/lib/systemd/system/postgresql@14-main.service.d/limits.conf": "fae2293c30020232561ce62f027c4a422f0fedbf8790273c07fd936c387dcb50",
+    "usr/lib/systemd/system/postgresql@14-main.service.d/memory.conf": "0a3b5e75bd080b1abbafdc9f78665c7df3f21cced6c66b50aa3409ffae1a0a89",
+    "usr/lib/systemd/system/postgresql@14-main.service.d/pid-cleanup.conf": "e55fac4e7c6ae0280e4ff119798545857a26f83047a70f31cffad0213065c91c",
+    "usr/lib/systemd/system/postgresql@14-main.service.d/tasks-max.conf": "18f42c4d4875350b284cec1542766dbff4253c8e8d43dfa9a9f67d2f70e806b1",
+    "usr/lib/systemd/system/postgresql@14-main.service.d/uos-cgl-group.conf": "link:../uos-cgl-group.conf",
+    "usr/lib/systemd/system/postgresql@14-protect.service.d/protect-cgl-group.conf": "link:../unifi-protect.service.d/protect-cgl-group.conf",
+    "usr/lib/systemd/system/rabbitmq-server.service": "3b1406cc5bfd99d72c2e8a8e6266d7848dedcb04442a97086872aaf479ca49e6",
+    "usr/lib/systemd/system/rabbitmq-server.service.d/high-tier-tuning.conf": "199614e56f14b5bb8ac2912bae65c544f63d42631aa46bd93b642f6365d5487b",
+    "usr/lib/systemd/system/rabbitmq-server.service.d/limits.conf": "3f25a83fff782836c299880a5148f7bda73d22d49eef4cbeba4b11dd5e9c72b7",
+    "usr/lib/systemd/system/rabbitmq-server.service.d/unifi-cgl-group.conf": "link:../unifi.service.d/unifi-cgl-group.conf",
+    "usr/lib/systemd/system/ubnt-dpkg-daemon.service": "51919e6600cfada9428e0c9b044e4363c33d537c2c00dbee6527479715e2c525",
+    "usr/lib/systemd/system/ubnt-dpkg-restore.service": "0f8ee053d52fb4feb04b96f5d94402f0031771ee53aa788d326409626732cf28",
+    "usr/lib/systemd/system/ucs-agent.service": "31117da5d1226a2a9fd5a845cc3bb0605606f7496af8e6669556993cff3bd899",
+    "usr/lib/systemd/system/ucs-agent.service.d/uid-cgl-group.conf": "link:../uid-agent.service.d/uid-cgl-group.conf",
+    "usr/lib/systemd/system/uid-agent.service.d/journal-only.conf": "36403c2419718bbaf9bc1f9fafcf0b52c1be7fb0302b390135c6e1203cda9206",
+    "usr/lib/systemd/system/uid-agent.service.d/uid-cgl-group.conf": "30362b305dde7cccee193f84222a80b4dd52d22056f24ebfd25d1731bb615d44",
+    "usr/lib/systemd/system/ulp-go.service": "ebac9982aa9cdf93866e64b37b3a9c9bcb6b6105ac1a70918253df273d88455a",
+    "usr/lib/systemd/system/ulp-go.service.d/journal-only.conf": "36403c2419718bbaf9bc1f9fafcf0b52c1be7fb0302b390135c6e1203cda9206",
+    "usr/lib/systemd/system/ulp-go.service.d/memory.conf": "e8b9a6f61c22e627980ad34acf1cc3a861621060497ac762f471e79333734c2d",
+    "usr/lib/systemd/system/ulp-go.service.d/postgresql-main.conf": "5100687800992ed9e7d9604dbbcf9fec95e467e247174a42e29d0b710622d0e6",
+    "usr/lib/systemd/system/ulp-go.service.d/uos-cgl-group.conf": "link:../uos-cgl-group.conf",
+    "usr/lib/systemd/system/unifi-access.service.d/access-cgl-group.conf": "1f3f34cdbc34a49a0b9e71e94361c4264b4dd5677b68aa2fbe575786edde33ef",
+    "usr/lib/systemd/system/unifi-access.service.d/dont-run-if-access-3.0.conf": "5b9a903fcc23a61ebf4f861650a248ecb898c27671c8e02b1c575cc0868e6b30",
+    "usr/lib/systemd/system/unifi-audit-cleanup.service": "b187903058d502dd2f807a554506a7561df41d6816498d2df26c3348791953f2",
+    "usr/lib/systemd/system/unifi-audit-protect.service": "96714af8478e6203e134c8af46fe67e7f11cbc0a3ae8c6a28cd59a71421c1647",
+    "usr/lib/systemd/system/unifi-connect-lutron.service.d/connect-cgl-group.conf": "link:../unifi-connect.service.d/connect-cgl-group.conf",
+    "usr/lib/systemd/system/unifi-connect-sub.service.d/connect-cgl-group.conf": "link:../unifi-connect.service.d/connect-cgl-group.conf",
+    "usr/lib/systemd/system/unifi-connect.service.d/connect-cgl-group.conf": "aa79037af3fb2c04b55117a805102f484fca1d037e00d32d11eb7c71c6c9e2ee",
+    "usr/lib/systemd/system/unifi-core.service": "6db9ecd8a50ca77e1e5255e6193ccae592d2bc94ad58451a450b30ee2612ba05",
+    "usr/lib/systemd/system/unifi-core.service.d/10-memory-defaults.conf": "7cf0e49b29228254c7a195de4d7158cd5f6c6489461497c1e77b673ae33b8f6a",
+    "usr/lib/systemd/system/unifi-core.service.d/10-oomd.conf": "c52337c5a80978da3fdb77656746dfb0e4b70b1d845a2f6a433de3a40ae6679a",
+    "usr/lib/systemd/system/unifi-core.service.d/90-memory-override.conf": "bca885d5f86db412494703fda5f1cdfdd7f78418dbb116336a68ba71b3c7b74e",
+    "usr/lib/systemd/system/unifi-core.service.d/cap.conf": "68e6083ef76b644ef91dbf4ef1608a2a53cfa53530c7d757decc2eb2b039219c",
+    "usr/lib/systemd/system/unifi-core.service.d/loglevel.conf": "be11a2dfa00dec3e4cde897054370feb4e7c04da283042b186c0ea1997c84857",
+    "usr/lib/systemd/system/unifi-core.service.d/uos-cgl-group.conf": "link:../uos-cgl-group.conf",
+    "usr/lib/systemd/system/unifi-credential-server.service.d/uid-cgl-group.conf": "link:../uid-agent.service.d/uid-cgl-group.conf",
+    "usr/lib/systemd/system/unifi-directory.service": "e8e41062ae6e7ef510377b943362ab0179430e97538bb3085674f46007b97d73",
+    "usr/lib/systemd/system/unifi-directory.service.d/uos-cgl-group.conf": "link:../uos-cgl-group.conf",
+    "usr/lib/systemd/system/unifi-drive.service.d/drive-cgl-group.conf": "63dbcf9de78ea90ed88c414d5ac1aa06d3ee7ce644bed460362b9382d1892693",
+    "usr/lib/systemd/system/unifi-identity-update.service": "727fefd5c1c57cb5aa726ac0dc7520df2c61de8138116c68dc4c281147c0b315",
+    "usr/lib/systemd/system/unifi-identity-update.service.d/uid-cgl-group.conf": "link:../uid-agent.service.d/uid-cgl-group.conf",
+    "usr/lib/systemd/system/unifi-innerspace.service.d/innerspace-cgl-group.conf": "95b2a8b058fc52da84b209068662b9088b74c01aefb32b087e6b24843ba21458",
+    "usr/lib/systemd/system/unifi-mongodb.service": "0fbb5a0bed051975fd423b2aa08483462ce97a0793549b0c8ea5b30e2854b707",
+    "usr/lib/systemd/system/unifi-mongodb.service.d/unifi-cgl-group.conf": "link:../unifi.service.d/unifi-cgl-group.conf",
+    "usr/lib/systemd/system/unifi-pion-gw.service.d/protect-cgl-group.conf": "link:../unifi-protect.service.d/protect-cgl-group.conf",
+    "usr/lib/systemd/system/unifi-protect.service.d/protect-cgl-group.conf": "f96c95f48444326af059c6649a7033bf4cd92934724893f165605522d407f263",
+    "usr/lib/systemd/system/unifi-talk.service.d/talk-cgl-group.conf": "4dfe5c43b8634df139c33598340304567232e66a28437de230dccd161e40be9b",
+    "usr/lib/systemd/system/unifi-user-assets.service.d/access-cgl-group.conf": "link:../unifi-access.service.d/access-cgl-group.conf",
+    "usr/lib/systemd/system/unifi.service": "79f9bb73a65001cba0089f9fbd5791705f5ad6e4fed3323b0c9e9ea4ae0beff7",
+    "usr/lib/systemd/system/unifi.service.d/ca-certificates-java.conf": "eb7e400479a3c489aa8793bfac5be891849146f45670e259e62e28da0538664b",
+    "usr/lib/systemd/system/unifi.service.d/limits.conf": "29dbaf755b82432f138ed22087b21c0bbc7397839d456ad77512f1027ff6d39b",
+    "usr/lib/systemd/system/unifi.service.d/rabbitmq.conf": "4ada3e2d32612d80cf5c9d3935132911d9138c6a75cfd19132f0bc007a037774",
+    "usr/lib/systemd/system/unifi.service.d/service_override.conf": "6aa174d546837362cc0632065e73145ee769cdce5991bc3de4cfc4fd93189240",
+    "usr/lib/systemd/system/unifi.service.d/unifi-cgl-group.conf": "a6718a81bdbc49ec53d9495aa7ba8d3e0066969064203eb2d489086f26244d73",
+    "usr/lib/systemd/system/unifi.service.d/unifi-mongodb.conf": "ca064a595b1801ff04b21e94c528fb17b5325d4f66166518f9b4a29581c40d1d",
+    "usr/lib/systemd/system/uos-agent.service": "c652d0a425632591c1cc6c10e55187e5f7269107181272bad3bbe84647d2d70f",
+    "usr/lib/systemd/system/uos-agent.service.d/loglevel.conf": "6c33f76861ba6502a05b50a74cf3f2bbdd36d191f2f69b11a30059c410e1177a",
+    "usr/lib/systemd/system/uos-cgl-group.conf": "1485e3df433b1b2454dfdfb2a6f2dfb75fe9d093f04d9f57ce98fa40803748e0",
+    "usr/lib/systemd/system/uos-discovery-client.service": "e34a3ee42d36866e3901f0bd5037dc9aed442d0dbfd0cea268777bb15ebb1b4e",
+    "usr/sbin/pg-cluster-setup": "0a0b7a7e2e12de8f67997cf27372d23b3ff4fd40b4a3439ee39600fd3ff685c9",
+    "usr/sbin/pg-cluster-upgrade": "4a7de85e0f57974d64dff74527bea38ceb8cc332e4c9de84d54679d0cd12ffa4",
+    "usr/sbin/ubnt-dpkg-restore": "0edf76e55cf8c55feee2b92287b2ad4c4792e08a6168cb6b4bc12e65263e3ae0",
+    "usr/sbin/unifi-mongo-service-helper": "c9cc801df70611c7efaaee2f34d927b9060096c4e6f7eeecb8e43bcdd6e4c2a6",
+    "usr/sbin/unifi-network-service-helper": "9ddb2838ad74861f3f0b309f8b5df277a9f2e4a12c41e99fdc7e661847c85fcd",
+    "usr/sbin/uos-rabbitmq-gen-certs-wrapper": "a919138f4ce55fdb4cd3c609727547d87b98e187a79c6694c2e600b3e845a999",
+    "usr/share/postgresql/apply-uos-server-conf": "64363dead45562190b765e1bcf7b96e7a2a0c615f7df0b828e7f1c7753db9718",
+    "usr/share/unifi-core/app/hooks/pre-start": "76e2f51ade8764e90bbc1acebf01d67ec241e6b576f55ea66d4b951e7a252c22",
+    "usr/share/unifi-core/http/shared-post-setup-server.conf": "524cb0d03cea54ecad7cba3029baf40c6c832222276d3e37817b3961afd5d5aa",
+    "usr/share/unifi-core/http/site-local-ip.conf": "a812192f6a973b6bda7a9129892aab02f8cc1114f19ee28eba259d34831dc526",
+    "usr/share/unifi-core/http/site-setup.uosserver.conf": "bf8334b01742d15dcd51ff36437cb51541cb64323b508e27fc9f65ac06be17f2",
+    "usr/share/unifi/gen-certs.sh": "3304c634a2a9166239017ed8c99a2dd5fb541dce43723e553d35f343dfd745e5"
+  },
+  "installerMembers": [
+    "discovery",
+    "image.tar",
+    "mounts.json",
+    "pasta",
+    "portmap.json",
+    "purge",
+    "trixie.debian.keyring",
+    "trixie.dpkg.status",
+    "trixie.uof.updater",
+    "uosserver",
+    "uosserver-service",
+    "updater-service"
+  ],
+  "layers": [
+    "sha256:40748add9f4f6f944f334cbfc286590d6e93f60fb06f6ee7ffa1b894080ad861",
+    "sha256:2f6e459a89a94fc0284668dd5289f69354039753c1911919ba5c6f929105ee9e"
+  ],
+  "manifest": "sha256:0388c27489a8d55c267ef3b7bcf24fe9b40e5a7226a8f39531cca794bff311a7",
+  "mounts": {
+    "NETWORK": {
+      "etc_rabbitmq_ssl": "/etc/rabbitmq/ssl",
+      "var_lib_mongodb": "/var/lib/mongodb",
+      "var_lib_unifi": "/var/lib/unifi"
+    }
+  },
+  "packages": {
+    "mongodb-server": "1:3.6.23-ubnt+deb13u1-18+g0b97a9e12d1e",
+    "nginx": "1.30.7-1~trixie",
+    "postgresql-14": "14.25-1.pgdg13+1",
+    "postgresql-16": "16.16-1.pgdg13+1",
+    "systemd": "257.13-1~deb13u1",
+    "ubnt-tools": "6.0.23~579+g5b48b9b",
+    "ucs-agent": "1.8.8+2046",
+    "ui-rabbitmq-server": "4.3.6+ui1-62526+g7a34a0caf4fa",
+    "ulp-go": "1.14.10+28",
+    "unifi": "10.6.109-36013-1",
+    "unifi-assets-uosserver": "1.0.1",
+    "unifi-core": "6.0.132",
+    "unifi-directory": "2.7.7+482",
+    "unifi-email-templates-all": "1.4.0-rc.4",
+    "unifi-identity-update": "1.1.16+58",
+    "uos": "6.0.7",
+    "uos-agent": "6.0.5",
+    "uos-discovery-client": "6.0.9",
+    "uos-server-base-files": "6.0.111~1864+g4220b4c0"
+  },
+  "portmap": {
+    "IDENTITY_HUB": {
+      "0.0.0.0:9543": "9543"
+    },
+    "NETWORK": {
+      "0.0.0.0:28082": "28082",
+      "0.0.0.0:3478": "3478/udp",
+      "0.0.0.0:5514": "5514/udp",
+      "0.0.0.0:5671": "5671",
+      "0.0.0.0:6789": "6789",
+      "0.0.0.0:8080": "8080",
+      "0.0.0.0:8444": "8444",
+      "0.0.0.0:8880": "8880",
+      "0.0.0.0:8881": "8881",
+      "0.0.0.0:8882": "8882"
+    },
+    "UCORE": {
+      "127.0.0.1:11084": "11084"
+    },
+    "UOS": {
+      "0.0.0.0:10003": "10003/udp"
+    }
+  },
+  "relations": {
+    "etc/systemd/system/uos-discovery-client.service": {
+      "Before": [
+        "unifi-core.service"
+      ]
+    },
+    "usr/lib/systemd/system/postgresql-cluster-14-main-upgrade.service": {
+      "Before": [
+        "postgresql-cluster-14-protect-upgrade.service"
+      ]
+    },
+    "usr/lib/systemd/system/postgresql-cluster@.service": {
+      "Before": [
+        "postgresql.service",
+        "postgresql@%i.service"
+      ],
+      "Requires": [
+        "postgresql.service",
+        "postgresql@%i.service"
+      ]
+    },
+    "usr/lib/systemd/system/postgresql-cluster@14-main.service.d/cluster-upgrade.conf": {
+      "After": [
+        "postgresql-cluster-14-main-upgrade.service"
+      ],
+      "Requires": [
+        "postgresql-cluster-14-main-upgrade.service"
+      ]
+    },
+    "usr/lib/systemd/system/postgresql@.service": {
+      "Before": [
+        "postgresql.service"
+      ]
+    },
+    "usr/lib/systemd/system/rabbitmq-server.service": {
+      "After": [
+        "epmd.service"
+      ]
+    },
+    "usr/lib/systemd/system/ubnt-dpkg-daemon.service": {
+      "After": [
+        "bootup-bottom-invoke.service"
+      ]
+    },
+    "usr/lib/systemd/system/ubnt-dpkg-restore.service": {
+      "After": [
+        "unifi-core.service"
+      ],
+      "Before": [
+        "unifi-directory.service",
+        "unifi.service",
+        "unifi-protect.service",
+        "unifi-access.service",
+        "unifi-user-assets.service",
+        "unifi-talk.service",
+        "unifi-connect.service",
+        "unifi-connect-lutron.service",
+        "connect-matter.service",
+        "mosquitto.service",
+        "unifi-connect-sub.service",
+        "connect-matter-bridge.service",
+        "unifi-innerspace.service",
+        "unifi-drive.service",
+        "uid-agent.service",
+        "ucs-agent.service",
+        "unifi-credential-server.service",
+        "ms.service",
+        "msr.service",
+        "msp.service",
+        "mst.service",
+        "ds.service",
+        "udcd.service",
+        "samba-share-conf-regen.service",
+        "nfs-exports-regen.service",
+        "rclone-rcd.service"
+      ]
+    },
+    "usr/lib/systemd/system/ucs-agent.service": {
+      "After": [
+        "postgresql.service"
+      ],
+      "Requires": [
+        "postgresql.service"
+      ]
+    },
+    "usr/lib/systemd/system/ulp-go.service": {
+      "After": [
+        "postgresql.service"
+      ],
+      "Requires": [
+        "postgresql.service"
+      ]
+    },
+    "usr/lib/systemd/system/ulp-go.service.d/postgresql-main.conf": {
+      "After": [
+        "postgresql-cluster@14-main.service"
+      ],
+      "Wants": [
+        "postgresql-cluster@14-main.service"
+      ]
+    },
+    "usr/lib/systemd/system/unifi-audit-protect.service": {
+      "After": [
+        "systemd-tmpfiles-setup.service"
+      ],
+      "Before": [
+        "fluent-bit-audit.service"
+      ]
+    },
+    "usr/lib/systemd/system/unifi-core.service": {
+      "After": [
+        "postgresql-cluster@14-main.service",
+        "postgresql@14-main.service",
+        "ulp-go.service",
+        "ubnt-dpkg-cache.service",
+        "nginx.service"
+      ],
+      "Before": [
+        "unifi.service",
+        "unifi-protect.service"
+      ],
+      "Wants": [
+        "ulp-go.service",
+        "nginx.service",
+        "postgresql-cluster@14-main.service",
+        "postgresql@14-main.service",
+        "fluent-bit-audit.service"
+      ]
+    },
+    "usr/lib/systemd/system/unifi-directory.service": {
+      "After": [
+        "postgresql.service"
+      ],
+      "Before": [
+        "coturn.service"
+      ],
+      "Requires": [
+        "postgresql.service"
+      ]
+    },
+    "usr/lib/systemd/system/unifi-identity-update.service": {
+      "After": [
+        "postgresql.service"
+      ],
+      "Requires": [
+        "postgresql.service"
+      ],
+      "Wants": [
+        "ulp-go.service"
+      ]
+    },
+    "usr/lib/systemd/system/unifi.service": {
+      "After": [
+        "unifi-core.service"
+      ],
+      "Wants": [
+        "unifi-core.service"
+      ]
+    },
+    "usr/lib/systemd/system/unifi.service.d/ca-certificates-java.conf": {
+      "After": [
+        "ca-certificates-java.service"
+      ],
+      "Wants": [
+        "ca-certificates-java.service"
+      ]
+    },
+    "usr/lib/systemd/system/unifi.service.d/rabbitmq.conf": {
+      "After": [
+        "rabbitmq-server.service"
+      ]
+    },
+    "usr/lib/systemd/system/unifi.service.d/unifi-mongodb.conf": {
+      "After": [
+        "unifi-mongodb.service"
+      ],
+      "Requires": [
+        "unifi-mongodb.service"
+      ]
+    },
+    "usr/lib/systemd/system/uos-discovery-client.service": {
+      "Before": [
+        "unifi-core.service"
+      ]
+    }
+  },
+  "release": {
+    "bytes": 757100887,
+    "id": "91d714b5-5a59-4cbc-b2c6-8000e1252014",
+    "sha256": "521b5ba4c627ad8a67e847a7bc935927db98892c2f93188a8f88f803df1cbcd4",
+    "url": "https://fw-download.ubnt.com/data/unifi-os-server/e092-linux-x64-6.0.24-505c8a4f-4ea0-58f5-8d6b-51c934151388.24-x64",
+    "version": "6.0.24"
+  }
+}

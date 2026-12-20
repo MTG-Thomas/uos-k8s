@@ -1,0 +1,104 @@
+# UniFi OS Server without a systemd daemon
+
+**uos-direct 0.4.7 · UniFi OS Server 6.0.24 · Linux amd64 · isolated experiment**
+
+The [multi-node lab](../docs/multi.md) runs seven pods on three workers. Optional `preferredNodes` entries influence initial placement. A local persistent volume can tie its pod to a worker even after the placement preference changes.
+
+For one pod per service, follow the [seven-pod guide](../docs/split.md). Set `layout=split` on a fresh release with the split credentials. The default `grouped` layout and the Compose control are described below. Changing the layout of an existing console is unsupported.
+
+The vendor programs reached the unconfigured console state and served Network through Core's HTTPS proxy. The same image runs in each container, by digest. We override the entrypoint and keep the vendor binaries and libraries in the source image. This splits execution and state. Image size stays the same.
+
+## Where to draw the pod boundary
+
+| Pod | Containers | State and connections |
+| --- | --- | --- |
+| app | Core with nginx, D-Bus and the adapter, plus separate identity, Network, RabbitMQ and TLS relay containers | Each application has a separate directory on one claim. Private runtime directories carry ULP's JSON-RPC socket and Core's public signing keys. |
+| db | PostgreSQL 14.25 | A UTF-8 cluster on a dedicated claim with separate SCRAM roles for Core and identity. Identity owns two databases. This lab does not encrypt PostgreSQL traffic. |
+| mongo | MongoDB 3.6.23 | A separate claim and a TLS-only listener. The application pod's relay holds the client certificate. No MongoDB password in Network's URI. |
+
+```mermaid
+flowchart LR
+  subgraph app[Application pod]
+    web[nginx] -->|Unix socket| core[Core]
+    core -->|D-Bus| manager[Read-only adapter]
+    core <-->|9080 and JSON-RPC| ulp[Identity]
+    core <-->|8081 and 11081| net[Network]
+    net -->|5672| rabbit[RabbitMQ]
+    net -->|27117| relay[socat]
+  end
+  core -->|5432| pg[(PostgreSQL pod)]
+  ulp -->|5432| pg
+  relay -->|mutual TLS| mongo[(MongoDB pod)]
+```
+
+Java exits if it cannot read Core's internal system API. Identity calls back to that same API. The grouped layout preserves loopback calls by sharing a pod. The split layout carries these calls over [authenticated bridges](split/bridge.py). The chart provides no public entry point, host networking, runtime class, cgroup mount, privileged container or Kubernetes API token. The vendor bootstraps still require root and writable container filesystems. Keep one writer per claim.
+
+## Repeat the Docker test
+
+Follow the [verified export and image load](../README.md) first. From the repository root run
+
+```sh
+python tools/direct.py
+```
+
+Use a recent Docker engine with Compose, the isolated bridge gateway mode, and enough memory for all services. The run creates a unique project and named volumes. It mounts launch scripts read-only and publishes no ports. A sleep container holds the network namespace that Kubernetes normally provides. A one-shot offline job generates a dedicated certificate pair. The tool samples the APIs three times, replaces every container on the same volumes, repeats the checks and removes its own project. Treat local container logs and claims as sensitive. If the process is interrupted, use the printed project name to identify its resources before cleanup.
+
+| Observation on 6.0.24 | What the check establishes |
+| --- | --- |
+| nginx `/api/ping` returned 204, Core's `:11081/api/system` returned 200 | The application responds beyond the static web page. The hardware UUID matched the retained v5 UUID. |
+| HTTPS `/api/system` reached `notSetup` with no device error | A fresh console reached its setup state. No account was created. |
+| ULP 1.14.10+28 returned 200 on port 9080 | The identity manifest and JSON-RPC socket were present. PostgreSQL had 25 Core, 49 identity and 6 syslog tables. |
+| Network 10.6.109 reported a running server and connected database on 8081 | The HTTPS proxy returned JSON with a Network identity. MongoDB contained 91 collections in `ace`, and RabbitMQ had a running connection. |
+| MongoDB rejected cleartext and TLS without a client certificate | Only the lab pair is provisioned. A valid client has full database access. |
+| Replacement retained both application UUIDs, PostgreSQL cluster ID and RabbitMQ CA | Same-version continuity on retained storage. This does not test disaster recovery. |
+
+## How startup works
+
+1. [db.sh](db.sh) initializes on loopback and a local socket before opening the database listener. The [identity launcher](identity/README.md) bypasses its local database provisioning hook. Mounted credentials go to memory-backed override directories in the application containers.
+2. [Core's launcher](core/start.sh) seeds metadata, configures the remote database and runs the vendor pre-start hook. The hook still tries local PostgreSQL. Its exit code alone cannot establish readiness. nginx and Core stay together because the hook reloads nginx, writes its configuration and uses a local socket.
+3. [manager.py](core/manager.py) owns `org.freedesktop.systemd1` on the container's private D-Bus. It exposes a narrow read-only interface for [unit discovery and properties](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.systemd1.html). A TCP listener drives each active state and property change. Missing agents stay inactive. Separate HTTP probes check actual readiness. [launch.py](core/launch.py) hands Node 24 a real Unix listener on file descriptor 3. Audit delivery has not been tested.
+4. [Network and the broker](network/README.md) start under container supervision. Network's single supported service command only checks a running database. Core's request to enable Network through systemctl can still fail. The deployment already starts Network independently. This adapter cannot install, restart, repair or upgrade applications through the console.
+
+## Render and try the Helm chart
+
+The [local kind run](../docs/kind.md) used Kubernetes 1.37.0 with a preloaded image. For other clusters, use an isolated, nonproduction Kubernetes 1.33+ namespace with enforced ingress and egress NetworkPolicies, standard kube-dns labels, a default writable storage class, an `eth0` pod interface and access to a [digest-preserving private mirror](../docs/lab.md). The policies permit only DNS and the application pod's database connections. Review cluster-wide policies too. Never point this at existing console data.
+
+For rendering only, use
+
+```sh
+helm lint lab --kube-version 1.35.0 --set repository=registry.example.org/lab/uos,credentials=uos-auth
+helm template study lab --kube-version 1.35.0 --set repository=registry.example.org/lab/uos,credentials=uos-auth
+helm package lab --destination build
+```
+
+For a fresh lab, supply a Secret with five keys. The following Bash example uses the verified local Docker image to create credentials. Set `CTX`, `NS` and `REPO` to your isolated context, existing namespace and private mirror repository. Keep the Secret out of Helm values, source control and logs.
+
+```bash
+set -euo pipefail
+: "${CTX:?}" "${NS:?}" "${REPO:?}"
+image=uosserver@$(python -c 'import json; print(json.load(open("charts/uos/release.json"))["manifest"])')
+(
+  umask 077
+  dir=$(mktemp -d)
+  trap 'rm -f "$dir"/{core,ulp} "$dir"/{server,client}/{ca.crt,identity.pem}; rmdir "$dir"/{client,server} "$dir"' EXIT
+  openssl rand -hex 32 > "$dir/core"
+  openssl rand -hex 32 > "$dir/ulp"
+  docker run --rm --network none --pull never --user "$(id -u):$(id -g)" \
+    -v "$PWD/lab:/lab:ro" -v "$dir:/tls" --entrypoint /bin/bash "$image" /lab/certificates.sh
+  kubectl --context "$CTX" -n "$NS" create secret generic uos-auth \
+    --from-file=core="$dir/core" --from-file=ulp="$dir/ulp" \
+    --from-file=ca.crt="$dir/server/ca.crt" \
+    --from-file=server.pem="$dir/server/identity.pem" \
+    --from-file=client.pem="$dir/client/identity.pem"
+)
+helm --kube-context "$CTX" -n "$NS" install study lab --wait --timeout 10m \
+  --set-string repository="$REPO",credentials=uos-auth
+kubectl --context "$CTX" -n "$NS" get pods,pvc,networkpolicy
+kubectl --context "$CTX" -n "$NS" port-forward pod/study-app-0 8443:443
+```
+
+In another terminal, inspect `https://127.0.0.1:8443/api/system` and `/proxy/network/status` using the lab certificate. The generated MongoDB pair lasts 90 days. Renew both peers together during a planned stop and restart with the new pair. Retain the original PostgreSQL passwords. Replacing the Secret alone does not change database roles. Uninstall retains the claims and the separately created Secret.
+
+## What remains
+
+This is a first-boot lab. Discovery and the host updater are absent. Expect warnings for missing LAN metadata, external downloads and the alarm service on port 11010. Do not rely on cloud access, application management, credential helpers, backup, restore, adoption or failover. Before advancing a [vendor update](../docs/updates.md), recheck the D-Bus calls, socket activation, Node flags, Java options, migration commands, certificate tools, port bindings, pod identity after rescheduling and both setup states.
