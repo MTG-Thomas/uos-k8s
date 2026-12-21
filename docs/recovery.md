@@ -281,3 +281,15 @@ db with `/pg/19 holds the live data` instead of serving stale data.
 A local Docker run first showed that the upstream image's `postgres` is
 uid 999, not the vendor's 100, so `db.sh` takes ownership of the dumps
 before restoring.
+
+**Live on 2026-12-21.** Checkpoint `20261221T013643Z` (568 s offline) was
+uploaded first. Chart 0.6.0 with the usual values restarted only db
+(revision 13). `postgres_upgrade.py` then took 188 s: 80 tables restored
+with equal counts, identity and counts unchanged, and Identity started
+twice on the patched binary. Revision 14 runs 19.0. `talos_check.py
+--configured` passed with db on the reviewed digest. The Infra site
+values carry `database.image`, and the scheduled checkpoint is pinned to
+a tool version that takes its helper image from Core. Its first run,
+`20261221T020759Z`, was 274 s offline and uploaded a 186 MB db archive,
+which holds both clusters. `/pg/main` (14.25) stays on the db claim for
+`--rollback`.
