@@ -207,7 +207,11 @@ into a keyword, and that query in the vendor binary does exactly that. The tool'
 `--rollback` restored `main14`. The console then matched the checkpoint's
 identity exactly, including the PostgreSQL system identifier. Moving to
 16 must wait for a ULP build with that query fixed. It cannot be fixed
-from outside the image.
+from outside the image. The query is xorm's PostgreSQL column lookup, run
+by ULP's schema sync on every start once its tables exist. ULP vendors
+xorm v1.0.3, which appends `AND s.table_schema = $2` without a leading
+space. Upstream fixed it in v1.0.5. See
+[the reproduction](../experiments/identity-pg/README.md).
 
 **MongoDB 3.6.23.** The live configuration and [Network launcher](../lab/network/network.sh)
 already set `db.mongo.local=false`. Network connects to loopback port

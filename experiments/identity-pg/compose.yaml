@@ -1,0 +1,10 @@
+# Override for lab/compose.yaml. Paths resolve from lab/.
+# A fresh, disposable PostgreSQL 16 cluster from the vendor image, logging
+# every statement so the one PostgreSQL 15+ rejects shows with its context.
+services:
+  db:
+    entrypoint: ["/bin/bash", "/x/db.sh"]
+    environment:
+      PG_FORCE_VERSION: "16"
+    volumes:
+      - ../experiments/identity-pg:/x:ro
