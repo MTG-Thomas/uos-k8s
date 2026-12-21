@@ -36,6 +36,12 @@ For the [multi-node lab](multi.md), import the reviewed manifest on all workers 
 
 For the [split layout](split.md), review `lab/split/links.json`, public key fields and filesystem locations against the candidate. Compare the grouped application's actual connections and dependency errors with the seven pods. Repeat the first-boot and individual replacement checks in an isolated lab. The Network to Identity connection on 9080 was only apparent after comparing the live Java connections and logs. Keep the two layouts on separate claims.
 
+With `directory` mode, compare `unifi-directory`'s `build.json`, `config.props`,
+unit and `scripts/service` files, and Core's `users` ports. Recheck that it
+still reads `/etc/unifi-directory/config.props`, migrates on the reviewed
+PostgreSQL and answers both Identity and Core. Also recheck the appliance's
+enabled units for identity services this layout still leaves out.
+
 The second chart deliberately keeps its own digest in `lab/templates/_helpers.tpl`. Helm cannot read a sibling chart's files. Update this digest, both `APP_VERSION` values in `lab/compose.yaml`, and the direct chart version and appVersion together. The render tests compare both launch paths to the reviewed release lock and check every packaged script.
 
 Review [the direct boot contract](../lab/README.md) for image dependencies outside the unit-file inventory. Run `python tools/direct.py` with the new verified digest loaded. Compare the table counts, state transitions and proxy responses. Recheck certificate enforcement and missing services. This is a fresh database and same-version replacement exercise. Use a separate restore rehearsal to qualify a real upgrade. Never move a claim between charts.

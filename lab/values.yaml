@@ -50,3 +50,10 @@ network11:
   enabled: false
   # Upstream PostgreSQL by digest, for example docker.io/library/postgres@sha256:...
   postgresImage: ""
+# Opt-in unifi-directory, which the appliance runs beside Identity. It backs
+# Admins & Users > Directory (LDAP, Active Directory, Entra ID and Google
+# Workspace sync) and the console's SSO and SCIM endpoints. Needs database.image
+# and a 64-hex `directory` key in the credentials Secret: tools/directory.py
+# prepare adds it. Turning it off leaves its role, database and data unused.
+directory:
+  enabled: false

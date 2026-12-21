@@ -217,10 +217,15 @@ PY
     print("PASS bridge accepts Identity and rejects missing or wrong role", flush=True)
 
 
+# Seconds the JSON-RPC probe holds its stream open.
+HOLD = 10
+
+
 def verify_rpc(execute):
     # A local connect alone would pass even if the forwarder lost its backend.
     # Hold the stream without sending any RPC and observe the new accepted
     # socket's inode in the identity pod, then check that it disappears.
+    # Each exec can take seconds from a remote workstation, so hold long enough.
     def connections():
         return set(
             execute(
@@ -244,9 +249,9 @@ import time
 with socket.socket(socket.AF_UNIX) as sock:
     sock.settimeout(3)
     sock.connect("/run/ulp-go/jsonrpc.sock")
-    time.sleep(3)
+    time.sleep(HOLD)
 PY
-        """,
+        """.replace("HOLD", str(HOLD)),
         )
         opened = set()
         while not held.done():
@@ -257,7 +262,7 @@ PY
         held.result()
     if not opened:
         raise PeerUnavailable("Identity did not receive the Core JSON-RPC connection")
-    deadline = time.monotonic() + 3
+    deadline = time.monotonic() + HOLD
     while opened <= connections():
         if time.monotonic() >= deadline:
             raise PeerUnavailable("JSON-RPC probe connection did not close")

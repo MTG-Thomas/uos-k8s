@@ -1,6 +1,6 @@
 # UniFi OS Server without a systemd daemon
 
-**uos-direct 0.7.0 · UniFi OS Server 6.0.24 · Linux amd64 · isolated experiment**
+**uos-direct 0.8.0 · UniFi OS Server 6.0.24 · Linux amd64 · isolated experiment**
 
 The [multi-node lab](../docs/multi.md) runs seven pods on three workers. Optional `preferredNodes` entries influence initial placement. A local persistent volume can tie its pod to a worker even after the placement preference changes.
 
@@ -131,6 +131,25 @@ after a checkpoint: `rollback` writes that checkpoint back over every
 claim. Once Network 11 has migrated, Network 10's launcher refuses to
 start on the stale MongoDB copy, and Network 11's refuses an image that
 already bundles a newer Network. See [the experiment](../experiments/network11/README.md).
+
+## Directory
+
+The appliance also enables `unifi-directory` 2.7.7 at boot. The split layout
+did not run it, so **Admins & Users > Directory** had nothing behind it:
+ULP and Core's `/api/idp/sso/` and `/api/idp/scim/v2/` routes all point at
+`127.0.0.1:13080`. With `layout=split` and `database.image`, `directory.enabled`
+adds it as a second container in the identity pod, sharing ULP's loopback and
+JSON-RPC socket. Its data is the `directory` folder on the identity claim,
+so checkpoints already carry it. Core reaches it over one more bridge,
+identity port 19083. The db pod gives it its own `unifi-directory` role and
+database, with a password from the credentials Secret's `directory` key.
+
+Use [`tools/directory.py`](../tools/directory.py): `prepare` adds the key,
+then upgrade with `directory.enabled=true`. Only db, Core and Identity
+restart. `check` proves both paths and the database. Turning it off leaves
+the role, database and folder unused. Syncing a directory also needs egress
+from the identity pod to that provider, which neither the chart nor the
+Talos policy allows. See [the analysis](../experiments/directory/README.md).
 
 ## What remains
 

@@ -2,7 +2,8 @@
 {{- if and .Values.siteManagerMqttIPv4 (not $split) }}
   {{- fail "siteManagerMqttIPv4 is only supported for split Core" }}
 {{- end }}
-{{- $links := .Files.Get "split/links.json" | fromJson }}
+{{- $links := include "direct.links" . | fromJson }}
+{{- $directory := include "direct.directory" . }}
 {{- range $component := ternary (keys $links | sortAlpha) (list "db" "app" "mongo") $split }}
 {{- $peer := dict "role" $component "release" $.Release.Name }}
 ---
@@ -125,6 +126,9 @@ spec:
             - {name: state, mountPath: /pg, subPath: postgres}
             - {name: core-auth, mountPath: /auth/core, readOnly: true}
             - {name: ulp-auth, mountPath: /auth/ulp, readOnly: true}
+            {{- if $directory }}
+            - {name: directory-auth, mountPath: /auth/directory, readOnly: true}
+            {{- end }}
           readinessProbe:
             exec:
               command: ["/bin/bash", "-ec", "runuser -u postgres -- psql -XAtqc 'select 1' | grep -qx 1"]
@@ -193,6 +197,25 @@ spec:
             exec:
               command: ["/bin/bash", "/lab/ready.sh"]
             timeoutSeconds: 8
+        {{- if and (eq $component "identity") $directory }}
+        # Shares the pod's loopback with ULP. Core reaches it over the bridge.
+        - name: directory
+          {{- include "direct.container" (dict "root" $ "component" "directory") | nindent 10 }}
+          command: ["/bin/bash", "/lab/directory.sh"]
+          env:
+            - {name: PGHOST, value: {{ printf "%s-db" $.Release.Name | quote }}}
+          volumeMounts:
+            - {name: scripts-identity, mountPath: /lab, readOnly: true}
+            - {name: directory-auth, mountPath: /auth, readOnly: true}
+            - {name: state, mountPath: /data/unifi-directory, subPath: directory}
+            - {name: ulp-run, mountPath: /run/ulp-go, readOnly: true}
+            - {name: directory-config, mountPath: /etc/unifi-directory}
+          readinessProbe:
+            exec:
+              # The application's own JSON 404. Its admin API would log each probe.
+              command: ["/bin/bash", "-ec", "curl -sS --max-time 3 http://127.0.0.1:13080/ | grep -qF '\"path / was not found\"'"]
+            timeoutSeconds: 5
+        {{- end }}
         {{- end }}
         {{- if or (eq $component "app") (eq $component "tunnel") }}
         - name: tunnel
@@ -303,6 +326,13 @@ spec:
             items: [{key: {{ $role }}, path: password}]
         {{- end }}
         {{- end }}
+        {{- if and $directory (has $component (list "db" "identity")) }}
+        - name: directory-auth
+          secret:
+            secretName: {{ $.Values.credentials | quote }}
+            defaultMode: 0400
+            items: [{key: directory, path: password}]
+        {{- end }}
         {{- if and (eq $component "network") (include "direct.network11" $) }}
         - name: network-auth
           secret:
@@ -325,7 +355,11 @@ spec:
             name: {{ $.Release.Name }}-scripts
             items:
               - {key: bridge.py, path: bridge.py}
+              {{- if and $directory (has $component (list "core" "identity")) }}
+              - {key: links-directory.json, path: links.json}
+              {{- else }}
               - {key: links.json, path: links.json}
+              {{- end }}
         - name: peer
           secret:
             secretName: {{ $.Values.credentials | quote }}
@@ -342,6 +376,9 @@ spec:
         {{- end }}
         {{- if has $component (list "app" "identity") }}
         - {name: ulp-config, emptyDir: {medium: Memory}}
+        {{- end }}
+        {{- if and $directory (eq $component "identity") }}
+        - {name: directory-config, emptyDir: {medium: Memory}}
         {{- end }}
         {{- if has $component (list "app" "core") }}
         - {name: core-config, emptyDir: {medium: Memory}}

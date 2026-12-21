@@ -74,5 +74,27 @@ HBA
     runuser -u postgres -- "$bin/pg_ctl" -w -D "$data" stop
     echo "$major" > "/pg/$major.initialized"
 fi
+# With chart mode directory, unifi-directory's own role and database. Kept in
+# step with the Secret on every start. Turning the mode off leaves them unused.
+if [[ -e /auth/directory/password ]]; then
+    directory=$(cat /auth/directory/password)
+    [[ $directory =~ ^[a-f0-9]{64}$ ]] || { echo "Expected a hex lab password" >&2; exit 1; }
+    for file in /auth/{core,ulp}/password; do
+        [[ $directory != "$(cat "$file")" ]] || { echo "Use unique passwords" >&2; exit 1; }
+    done
+    runuser -u postgres -- "$bin/pg_ctl" -w -D "$data" -o "-h '' -k /run/postgresql -p 55432" \
+        -l /tmp/directory.log start
+    runuser -u postgres -- psql -Xqp 55432 -v ON_ERROR_STOP=1 -v pw="$directory" <<'SQL'
+SELECT 'CREATE ROLE "unifi-directory" LOGIN'
+WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'unifi-directory')\gexec
+ALTER ROLE "unifi-directory" LOGIN PASSWORD :'pw';
+SELECT 'CREATE DATABASE "unifi-directory" OWNER "unifi-directory"'
+WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'unifi-directory')\gexec
+SQL
+    unset directory
+    line='host unifi-directory unifi-directory all scram-sha-256'
+    grep -qxF "$line" "$data/pg_hba.conf" || echo "$line" >> "$data/pg_hba.conf"
+    runuser -u postgres -- "$bin/pg_ctl" -w -D "$data" stop
+fi
 exec setpriv --reuid=postgres --regid=postgres --init-groups "$bin/postgres" \
     -D "$data" -h '*' -k /run/postgresql -p 5432

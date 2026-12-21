@@ -18,6 +18,9 @@ ROLES = {name.removeprefix("split-") for name in check.SPLIT.workloads}
 # Network 11's own PostgreSQL, present only with chart mode network11.
 NETDB = "netdb"
 NETWORK11 = "11.1.61"
+# unifi-directory, a second container in the identity pod with chart mode directory.
+DIRECTORY = "directory"
+UNAUTHORIZED = "CODE_DIRECTORY_U_UNAUTHORIZED"
 # The chart's database.image and network11.postgresImage: upstream PostgreSQL
 # for Core and Identity in place of the vendor's 14, and for Network 11. Only
 # db and netdb may run it, and only at this reviewed digest.
@@ -27,8 +30,10 @@ POSTGRES = os.environ.get(
 )
 
 
-def execute(role, script):
+def execute(role, script, container=None):
     talos.require(role in ROLES | {NETDB}, "Unknown role")
+    talos.require(container in (None, DIRECTORY) and (not container or role == "identity"),
+                  "Unknown container")
     try:
         return talos.kube(
             "-n",
@@ -36,7 +41,7 @@ def execute(role, script):
             "exec",
             f"split-{role}-0",
             "-c",
-            role,
+            container or role,
             "--",
             "/bin/bash",
             "-ec",
@@ -62,8 +67,9 @@ def verify_pod(pod, workers):
         and spec["automountServiceAccountToken"] is False,
         "Unexpected host or service account",
     )
+    names = [c["name"] for c in spec["containers"]]
     require(
-        [c["name"] for c in spec["containers"]] == [role]
+        (names == [role] or role == "identity" and names == [role, DIRECTORY])
         and [c["name"] for c in spec.get("initContainers", [])]
         == (["wait-for-db"] if role in {"core", "identity"} else []),
         "Unexpected container",
@@ -73,19 +79,29 @@ def verify_pod(pod, workers):
     upstream = role in {"db", NETDB} and main == POSTGRES
     require(
         (main == image and role != NETDB or upstream)
+        and all(c["image"] == image for c in spec["containers"][1:])
         and all(c["image"] == image for c in spec.get("initContainers", [])),
         "Unexpected image",
     )
-    containers = status.get("containerStatuses", [])
-    require(len(containers) == 1 and containers[0]["ready"], f"{role} not ready")
-    running = containers[0]
+    containers = {c["name"]: c for c in status.get("containerStatuses", [])}
+    require(
+        set(containers) == set(names) and all(c["ready"] for c in containers.values()),
+        f"{role} not ready",
+    )
+    running = containers[role]
     accepted = (
         {POSTGRES.split("@")[1]}
         if upstream
         else {check.PIN["manifest"], check.PIN["config"]}
     )
+    vendor = {check.PIN["manifest"], check.PIN["config"]}
     require(
-        running["imageID"].split("@")[-1].removeprefix("containerd://") in accepted,
+        running["imageID"].split("@")[-1].removeprefix("containerd://") in accepted
+        and all(
+            c["imageID"].split("@")[-1].removeprefix("containerd://") in vendor
+            for name, c in containers.items()
+            if name != role
+        ),
         f"Unexpected running image for {role}",
     )
     volumes = [
@@ -102,6 +118,7 @@ def verify_pod(pod, workers):
         status["podIP"],
         pod["metadata"]["uid"],
         running["containerID"],
+        *(containers[name]["containerID"] for name in names[1:]),
     )
 
 
@@ -145,6 +162,29 @@ def verify_network11(execute):
     print(f"PASS Network {version} on its own PostgreSQL with {tables} configuration tables", flush=True)
 
 
+def verify_directory(execute):
+    """unifi-directory answers ULP locally and Core over the bridge, from its database."""
+    probe = (
+        "curl -fsS --max-time 5 http://127.0.0.1:13080/api/v1/admin/ldap/config/base"
+        f" | grep -qF {UNAUTHORIZED}"
+    )
+    execute("identity", probe)
+    execute("core", probe)
+    tables = execute(
+        "db",
+        "runuser -u postgres -- psql -XAtq -d unifi-directory -c "
+        "\"select count(*) from information_schema.tables where table_schema = 'public'\"",
+    ).strip()
+    talos.require(tables.isdigit() and int(tables) > 0, "No directory tables")
+    owner = execute(
+        "db",
+        "runuser -u postgres -- psql -XAtq -c "
+        "\"select pg_get_userbyid(datdba) from pg_database where datname = 'unifi-directory'\"",
+    ).strip()
+    talos.require(owner == "unifi-directory", "Unexpected directory database owner")
+    print(f"PASS directory answers Identity and Core, {tables} tables in its own database", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -182,6 +222,8 @@ def main():
     check.snapshot(execute, configured=args.configured)
     if NETDB in before:
         verify_network11(execute)
+    if len(before["identity"]) > 4:
+        verify_directory(execute)
     talos.require(before == state(), "Pods changed during verification")
     mode = "configured" if args.configured else "fresh"
     print(

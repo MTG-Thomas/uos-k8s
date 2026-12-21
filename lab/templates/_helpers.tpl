@@ -65,7 +65,29 @@ command: ["/bin/bash", "/lab/{{ .script }}.sh"]
   {{- $_ := set $files "network" (list "network11/network.sh" "network11/systemctl.sh" "network/ready.sh") }}
   {{- $_ := set $files "netdb" (list "network11/netdb.sh") }}
 {{- end }}
+{{- if include "direct.directory" . }}
+  {{- $_ := set $files "identity" (append $files.identity "directory/directory.sh") }}
+{{- end }}
 {{- toJson $files -}}
+{{- end -}}
+
+{{/* Non-empty when unifi-directory runs beside Identity. */}}
+{{- define "direct.directory" -}}
+{{- if (.Values.directory | default dict).enabled -}}
+  {{- if not (include "direct.database" .) -}}
+    {{- fail "directory requires the split layout and database.image" -}}
+  {{- end -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/* The bridge links. directory adds Core's path to the directory service. */}}
+{{- define "direct.links" -}}
+{{- $links := .Files.Get "split/links.json" | fromJson -}}
+{{- if include "direct.directory" . -}}
+  {{- $_ := set $links.identity "19083" (dict "to" 13080 "from" (list "core")) -}}
+{{- end -}}
+{{- toJson $links -}}
 {{- end -}}
 
 {{/* Non-empty when Core and Identity use an upstream PostgreSQL image. */}}
@@ -104,5 +126,8 @@ true
 {{- end }}
 {{- range $path := $files }}
   {{- required (printf "Missing %s" $path) ($.root.Files.Get $path) | sha256sum }}
+{{- end }}
+{{- if and (has .role (list "core" "identity")) (include "direct.directory" .root) }}
+  {{- include "direct.links" .root | sha256sum }}
 {{- end }}
 {{- end -}}

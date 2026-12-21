@@ -35,3 +35,11 @@ data:
     {{- $.Files.Get $path | nindent 4 }}
 {{- end }}
 {{- end }}
+{{- if include "direct.directory" . }}
+  {{- /* Only Core and Identity mount this copy, so the other roles keep theirs. */}}
+  links-directory.json: {{ include "direct.links" . | quote }}
+{{- range $path, $_ := .Files.Glob "directory/*.sh" }}
+  {{ replace "/" "-" $path }}: |
+    {{- $.Files.Get $path | nindent 4 }}
+{{- end }}
+{{- end }}

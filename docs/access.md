@@ -160,8 +160,12 @@ not guarantee that the local console UI will accept the Entra login.
 
 For direct [Fabric IdP binding](https://help.ui.com/hc/en-us/articles/30967924245527-Binding-an-Identity-Provider-IdP-To-A-UniFi-Fabric),
 the published requirements include a qualifying console within the Fabric.
-UOS Server alone is absent from that list. Check for an existing eligible
-console in the same trust boundary before considering additional hardware.
+UOS Server alone is absent from that list. That console hosts the Fabric's
+Identity Sync Service, which Core sets up only with a handoff token from
+the cloud ([analysis](../experiments/directory/README.md)). Check for an
+existing eligible console in the same trust boundary before considering
+additional hardware. The console's own **Admins & Users > Directory** sync
+is separate and needs the chart's `directory` mode.
 Keep [Entra enforcement](https://help.ui.com/hc/en-us/articles/30968066908439-Integrating-Microsoft-Entra-with-UniFi-Fabrics)
 off. Its domain-wide effect extends beyond this lab to other ui.com logins.
 

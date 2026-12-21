@@ -1,5 +1,5 @@
 {{- $split := eq .Values.layout "split" }}
-{{- $links := .Files.Get "split/links.json" | fromJson }}
+{{- $links := include "direct.links" . | fromJson }}
 {{- range $name := ternary (keys $links | sortAlpha) (list "app" "db" "mongo") $split }}
 ---
 apiVersion: v1

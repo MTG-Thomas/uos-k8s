@@ -532,7 +532,7 @@ class DatabaseToolsTest(unittest.TestCase):
                     "volumes": [{"persistentVolumeClaim": {"claimName": f"state-split-{role}-0"}}],
                 },
                 "status": {"podIP": "10.0.0.1", "containerStatuses": [
-                    {"ready": True, "imageID": running, "containerID": "c"}]},
+                    {"name": role, "ready": True, "imageID": running, "containerID": "c"}]},
             }
 
         pg = talos_check.POSTGRES
@@ -636,7 +636,7 @@ class Network11ToolsTest(unittest.TestCase):
                     "volumes": [{"persistentVolumeClaim": {"claimName": "state-split-netdb-0"}}],
                 },
                 "status": {"podIP": "10.0.0.2", "containerStatuses": [
-                    {"ready": True, "imageID": image, "containerID": "c"}]},
+                    {"name": "netdb", "ready": True, "imageID": image, "containerID": "c"}]},
             }
 
         self.assertEqual(talos_check.verify_pod(pod(talos_check.POSTGRES), {"w"})[0], "netdb")
@@ -660,3 +660,133 @@ class Network11ToolsTest(unittest.TestCase):
         self.assertIn(f'storage.netdb | default "{talos.NETDB_SIZE}"', template)
         values = yaml.safe_load((LAB / "values.yaml").read_text(encoding="utf-8"))
         self.assertEqual(values["storage"]["netdb"], talos.NETDB_SIZE)
+
+
+class DirectoryTest(unittest.TestCase):
+    """directory adds unifi-directory beside Identity and one bridge from Core."""
+
+    @classmethod
+    def setUpClass(cls):
+        def objects(*options):
+            out = render("split", LAB, "--set-string", "database.image=" + PG, *options)
+            if out.returncode:
+                raise RuntimeError(out.stderr)
+            return {
+                (doc["kind"], doc["metadata"]["name"].removeprefix("test-")): doc
+                for doc in yaml.safe_load_all(out.stdout)
+            }
+
+        cls.off = objects()
+        cls.on = objects("--set", "directory.enabled=true")
+
+    def pod(self, objects, role):
+        return objects["StatefulSet", role]["spec"]["template"]["spec"]
+
+    def test_off_by_default(self):
+        data = self.off["ConfigMap", "scripts"]["data"]
+        self.assertFalse([k for k in data if "directory" in k])
+        self.assertEqual(
+            [c["name"] for c in self.pod(self.off, "identity")["containers"]], ["identity"])
+        self.assertNotIn("19083", json.loads(data["links.json"])["identity"])
+
+    def test_only_db_core_and_identity_restart(self):
+        self.assertEqual(set(self.on), set(self.off))
+        for role in ROLES - {"db", "core", "identity"}:
+            self.assertEqual(self.on["StatefulSet", role], self.off["StatefulSet", role])
+        changed = {k for k in self.on if self.on[k] != self.off[k]}
+        self.assertEqual(changed, {
+            ("ConfigMap", "scripts"), ("StatefulSet", "db"), ("StatefulSet", "core"),
+            ("StatefulSet", "identity"), ("Service", "identity"),
+            ("NetworkPolicy", "core"), ("NetworkPolicy", "identity"),
+        })
+        off, on = (o["ConfigMap", "scripts"]["data"] for o in (self.off, self.on))
+        self.assertEqual(off["links.json"], on["links.json"])
+
+    def test_one_new_bridge_from_core(self):
+        links = json.loads(self.on["ConfigMap", "scripts"]["data"]["links-directory.json"])
+        base = json.loads((LAB / "split/links.json").read_text(encoding="utf-8"))
+        self.assertEqual(links["identity"].pop("19083"), {"to": 13080, "from": ["core"]})
+        self.assertEqual(links, base)
+        for role in ROLES - {"db", "mongo"}:
+            (items,) = [v["configMap"]["items"] for v in self.pod(self.on, role)["volumes"]
+                        if v["name"] == "bridge"]
+            key = "links-directory.json" if role in {"core", "identity"} else "links.json"
+            self.assertIn({"key": key, "path": "links.json"}, items)
+        ports = [p["port"] for p in self.on["Service", "identity"]["spec"]["ports"]]
+        self.assertEqual(ports, [19080, 19081, 19083])
+
+    def test_password_only_as_a_file(self):
+        identity = self.pod(self.on, "identity")
+        names = [c["name"] for c in identity["containers"]]
+        self.assertEqual(names, ["identity", "directory"])
+        directory = identity["containers"][1]
+        self.assertEqual(directory["image"], identity["containers"][0]["image"])
+        self.assertEqual(directory["command"], ["/bin/bash", "/lab/directory.sh"])
+        self.assertEqual([e["name"] for e in directory["env"]], ["PGHOST"])
+        mounts = {m["name"]: m for m in directory["volumeMounts"]}
+        self.assertEqual(mounts["state"]["subPath"], "directory")
+        self.assertTrue(mounts["ulp-run"]["readOnly"])
+        self.assertTrue(mounts["directory-auth"]["readOnly"])
+        (db,) = self.pod(self.on, "db")["containers"]
+        self.assertIn({"name": "directory-auth", "mountPath": "/auth/directory", "readOnly": True},
+                      db["volumeMounts"])
+        for spec in (identity, self.pod(self.on, "db")):
+            (secret,) = [v["secret"] for v in spec["volumes"] if v["name"] == "directory-auth"]
+            self.assertEqual(secret["items"], [{"key": "directory", "path": "password"}])
+            self.assertEqual(secret["defaultMode"], 0o400)
+        (config,) = [v for v in identity["volumes"] if v["name"] == "directory-config"]
+        self.assertEqual(config["emptyDir"], {"medium": "Memory"})
+
+    def test_requires_split_and_the_upstream_database(self):
+        self.assertNotEqual(render("split", LAB, "--set", "directory.enabled=true").returncode, 0)
+        self.assertNotEqual(
+            render("grouped", LAB, "--set", "directory.enabled=true",
+                   "--set-string", "database.image=" + PG).returncode, 0)
+
+    def test_scripts(self):
+        launcher = (LAB / "directory/directory.sh").read_text(encoding="utf-8")
+        self.assertIn(".restore_status", launcher)
+        self.assertIn("[[ -S /run/ulp-go/jsonrpc.sock ]]", launcher)
+        self.assertTrue(launcher.rstrip().endswith(
+            '/usr/sbin/unifi-directory-app --prop "$DIRECTORY_STATIC_DIR/config.props"'))
+        self.assertIn("exec setpriv --reuid=unifi-directory", launcher)
+        db = (LAB / "postgres/db.sh").read_text(encoding="utf-8")
+        block = db[db.index("/auth/directory/password"):db.index("exec setpriv")]
+        # Provisioned only once the cluster is initialized, then stopped again.
+        self.assertLess(db.index('.initialized"'), db.index("/auth/directory/password"))
+        self.assertIn("ALTER ROLE \"unifi-directory\" LOGIN PASSWORD :'pw';", block)
+        self.assertIn("host unifi-directory unifi-directory all scram-sha-256", block)
+        self.assertIn("-h '' -k /run/postgresql -p 55432", block)
+        self.assertIn('pg_ctl" -w -D "$data" stop', block)
+
+    def test_check_accepts_the_directory_only_beside_identity(self):
+        from tools import talos_check
+
+        image = talos_check.REPO + "@" + talos_check.check.PIN["manifest"]
+
+        def pod(role, names, ready=True, running=image):
+            return {
+                "metadata": {"name": f"split-{role}-0", "uid": "u", "labels": {COMPONENT: role}},
+                "spec": {
+                    "nodeName": "w", "automountServiceAccountToken": False,
+                    "containers": [{"name": n, "image": image} for n in names],
+                    "initContainers": [{"name": "wait-for-db", "image": image}]
+                    if role in {"core", "identity"} else [],
+                    "volumes": [{"persistentVolumeClaim": {"claimName": f"state-split-{role}-0"}}],
+                },
+                "status": {"podIP": "10.0.0.3", "containerStatuses": [
+                    {"name": n, "ready": ready or n == role,
+                     "imageID": image if n == role else running, "containerID": n}
+                    for n in names]},
+            }
+
+        role, found = talos_check.verify_pod(pod("identity", ["identity", "directory"]), {"w"})
+        self.assertEqual((role, found[-2:]), ("identity", ("identity", "directory")))
+        for bad in (
+            pod("core", ["core", "directory"]),
+            pod("identity", ["identity", "directory"], ready=False),
+            pod("identity", ["identity", "directory"], running="docker.io/library/postgres@sha256:" + "0" * 64),
+            pod("identity", ["directory", "identity"]),
+        ):
+            with self.assertRaises(RuntimeError):
+                talos_check.verify_pod(bad, {"w"})

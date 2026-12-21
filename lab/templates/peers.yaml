@@ -1,5 +1,5 @@
 {{- if eq .Values.layout "split" }}
-{{- $links := .Files.Get "split/links.json" | fromJson }}
+{{- $links := include "direct.links" . | fromJson }}
 {{- range $name, $listeners := $links }}
 ---
 apiVersion: networking.k8s.io/v1

@@ -117,7 +117,7 @@ class TalosTest(unittest.TestCase):
         pod["status"] = {
             "podIP": "10.0.0.1",
             "containerStatuses": [
-                {"ready": True, "imageID": image, "containerID": "id"}
+                {"name": "identity", "ready": True, "imageID": image, "containerID": "id"}
             ],
         }
         self.assertEqual(talos_check.verify_pod(pod, {"worker"})[0], "identity")
