@@ -790,3 +790,42 @@ class DirectoryTest(unittest.TestCase):
         ):
             with self.assertRaises(RuntimeError):
                 talos_check.verify_pod(bad, {"w"})
+
+
+class CoreUnitStateTest(unittest.TestCase):
+    """Core's systemd adapter must not flap a unit on one slow health probe."""
+
+    def settle(self):
+        import ast
+        source = (LAB / "core/manager.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        nodes = [n for n in tree.body
+                 if isinstance(n, ast.FunctionDef) and n.name == "settle"
+                 or isinstance(n, ast.Assign) and n.targets[0].id == "GRACE"]
+        scope = {}
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), "manager", "exec"), scope)
+        return scope["settle"], scope["GRACE"]
+
+    def test_brief_gap_keeps_the_unit_active(self):
+        settle, grace = self.settle()
+        active, missing = settle(False, 0, True)
+        self.assertEqual((active, missing), (True, 0))
+        for _ in range(grace - 1):
+            active, missing = settle(active, missing, False)
+            self.assertTrue(active)
+        active, missing = settle(active, missing, True)
+        self.assertEqual((active, missing), (True, 0))
+
+    def test_sustained_gap_deactivates_and_return_is_immediate(self):
+        settle, grace = self.settle()
+        active, missing = True, 0
+        for _ in range(grace):
+            active, missing = settle(active, missing, False)
+        self.assertFalse(active)
+        active, missing = settle(active, missing, False)
+        self.assertFalse(active)
+        self.assertEqual(settle(active, missing, True), (True, 0))
+
+    def test_a_unit_never_seen_stays_inactive(self):
+        settle, _ = self.settle()
+        self.assertEqual(settle(False, 0, False), (False, 1))

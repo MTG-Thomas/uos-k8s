@@ -22,6 +22,20 @@ PROPS = "org.freedesktop.DBus.Properties"
 # only its authenticated role, never a unit.
 STATUS = Path("/run/uos-status.sock")
 STATUS_UNITS = {"network": "unifi.service", "identity": "ulp-go.service"}
+# Seconds a listener must stay missing before its unit reads inactive. A peer
+# whose health endpoint is briefly slow, such as ULP's /api/v2/info while
+# Network is busy, would otherwise flip the unit. Each flip makes Core rewrite
+# and reload nginx, which drops open browser connections. systemd likewise
+# keeps a unit active while its process runs.
+GRACE = 30
+
+
+def settle(active, missing, present):
+    """Return (active, missing seconds) after one tick. Activation is immediate."""
+    if present:
+        return True, 0
+    missing += 1
+    return active and missing < GRACE, missing
 
 
 def error(kind, message):
@@ -33,6 +47,7 @@ class Unit(dbus.service.Object):
         self.name = name
         self.port = port
         self.active = False
+        self.missing = 0
         self.status = ""
         self.path = ROOT + "/unit/" + name.replace("-", "_2d").replace(".", "_2e")
         super().__init__(bus, self.path)
@@ -64,7 +79,7 @@ class Unit(dbus.service.Object):
         pass
 
     def refresh(self, listeners):
-        active = self.port in listeners
+        active, self.missing = settle(self.active, self.missing, self.port in listeners)
         if self.active != active:
             self.active = active
             state = self.GetAll(UNIT)
