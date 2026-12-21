@@ -23,6 +23,12 @@ data:
   {{ replace "/" "-" $path }}: |
     {{- $.Files.Get $path | nindent 4 }}
 {{- end }}
+{{- if include "direct.database" . }}
+{{- range $path, $_ := .Files.Glob "postgres/*" }}
+  {{ replace "/" "-" $path }}: |
+    {{- $.Files.Get $path | nindent 4 }}
+{{- end }}
+{{- end }}
 {{- if include "direct.network11" . }}
 {{- range $path, $_ := .Files.Glob "network11/*.sh" }}
   {{ replace "/" "-" $path }}: |

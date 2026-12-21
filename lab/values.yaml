@@ -33,6 +33,13 @@ resources:
   network:
     requests: {cpu: 500m, memory: 2Gi}
     limits: {memory: 3Gi}
+# Core and Identity's PostgreSQL. Empty keeps the vendor image's 14. An
+# upstream postgres image by digest moves both to its major version: run
+# tools/postgres_upgrade.py, which dumps the 14 cluster first. Identity
+# then starts with a one-string fix to the xorm it vendors (see
+# experiments/identity-pg). The 14 cluster stays in place for rollback.
+database:
+  image: ""
 # Opt-in Network 11 rehearsal on a split layout. Off by default. Network
 # installs the hash-pinned packages from its claim at start and keeps its data
 # in a separate PostgreSQL pod on the upstream image. The credentials Secret

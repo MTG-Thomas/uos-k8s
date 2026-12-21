@@ -436,3 +436,139 @@ class Network11Test(unittest.TestCase):
         self.assertNotEqual(
             render("grouped", LAB, "--set", "network11.enabled=true",
                    "--set-string", "network11.postgresImage=" + PG).returncode, 0)
+
+
+class DatabaseTest(unittest.TestCase):
+    """database.image moves Core and Identity's PostgreSQL to the upstream image."""
+
+    @classmethod
+    def setUpClass(cls):
+        def objects(*options):
+            out = render("split", LAB, *options)
+            if out.returncode:
+                raise RuntimeError(out.stderr)
+            return {
+                (doc["kind"], doc["metadata"]["name"].removeprefix("test-")): doc
+                for doc in yaml.safe_load_all(out.stdout)
+            }
+
+        cls.off = objects()
+        cls.on = objects("--set-string", "database.image=" + PG)
+
+    def pod(self, objects, role):
+        return objects["StatefulSet", role]["spec"]["template"]["spec"]
+
+    def test_off_by_default(self):
+        self.assertFalse(
+            [k for k in self.off["ConfigMap", "scripts"]["data"] if k.startswith("postgres-")]
+        )
+        (db,) = self.pod(self.off, "db")["containers"]
+        self.assertTrue(db["image"].startswith(REPO + "@"))
+        self.assertEqual(db["command"], ["/bin/bash", "/lab/db.sh"])
+
+    def test_only_db_and_identity_change(self):
+        self.assertEqual(set(self.on), set(self.off))
+        for role in ROLES - {"db", "identity"}:
+            self.assertEqual(self.on["StatefulSet", role], self.off["StatefulSet", role])
+        (db,) = self.pod(self.on, "db")["containers"]
+        self.assertEqual(db["image"], PG)
+        self.assertEqual(db["command"], ["/bin/bash", "/lab/postgres/db.sh"])
+        self.assertIn("$PG_MAJOR", db["lifecycle"]["preStop"]["exec"]["command"][-1])
+        (items,) = [v["configMap"]["items"] for v in self.pod(self.on, "db")["volumes"]
+                    if v["name"] == "scripts"]
+        paths = {i["path"]: i["key"] for i in items}
+        self.assertEqual(paths["postgres/db.sh"], "postgres-db.sh")
+        self.assertEqual(paths["postgres/counts.sql"], "postgres-counts.sql")
+        # Identity keeps the vendor image and wraps its usual start script.
+        identity = self.pod(self.on, "identity")
+        (app,) = identity["containers"]
+        self.assertTrue(app["image"].startswith(REPO + "@"))
+        self.assertEqual(app["command"][-1], "/lab/identity.sh")
+        (items,) = [v["configMap"]["items"] for v in identity["volumes"]
+                    if v["name"] == "scripts-identity"]
+        self.assertEqual(
+            [(i["key"], i["path"]) for i in items],
+            [("postgres-identity.sh", "identity.sh"), ("identity-start.sh", "start.sh"),
+             ("identity-ready.sh", "ready.sh")],
+        )
+
+    def test_requires_split_and_a_digest(self):
+        self.assertNotEqual(
+            render("split", LAB, "--set-string", "database.image=postgres:19").returncode, 0)
+        self.assertNotEqual(
+            render("grouped", LAB, "--set-string", "database.image=" + PG).returncode, 0)
+
+    def test_identity_patch_keeps_the_binary_length(self):
+        script = (LAB / "postgres/identity.sh").read_text(encoding="utf-8")
+        old, new = b"AND s.table_schema = $2", b" AND s.table_schema =$2"
+        self.assertEqual(len(old), len(new))
+        self.assertIn('old, new = b"AND s.table_schema = $2", b" AND s.table_schema =$2"', script)
+        self.assertIn("exec /bin/bash /lab/start.sh", script)
+
+    def test_upgrade_and_rollback_guards(self):
+        vendor = (LAB / "db.sh").read_text(encoding="utf-8")
+        upstream = (LAB / "postgres/db.sh").read_text(encoding="utf-8")
+        self.assertIn("/pg/[0-9]*.initialized", vendor)
+        self.assertIn("! -e /pg/rollback", vendor)
+        self.assertIn("-e /pg/rollback", upstream)
+        self.assertIn("cmp -s /pg/migrate/counts /pg/migrate/restored", upstream)
+        # The restored cluster's marker is written only after the counts match.
+        self.assertLess(upstream.index("cmp -s"), upstream.index('.initialized"'))
+        self.assertNotIn("/pg/main", upstream.split("exec setpriv")[1])
+
+
+class DatabaseToolsTest(unittest.TestCase):
+    def test_db_may_run_only_the_reviewed_postgres(self):
+        from tools import talos_check
+
+        def pod(role, image, running):
+            return {
+                "metadata": {"name": f"split-{role}-0", "uid": "u",
+                             "labels": {COMPONENT: role}},
+                "spec": {
+                    "nodeName": "w", "automountServiceAccountToken": False,
+                    "containers": [{"name": role, "image": image}],
+                    "initContainers": [],
+                    "volumes": [{"persistentVolumeClaim": {"claimName": f"state-split-{role}-0"}}],
+                },
+                "status": {"podIP": "10.0.0.1", "containerStatuses": [
+                    {"ready": True, "imageID": running, "containerID": "c"}]},
+            }
+
+        pg = talos_check.POSTGRES
+        digest = pg.split("@")[1]
+        self.assertEqual(talos_check.verify_pod(pod("db", pg, pg), {"w"})[0], "db")
+        self.assertEqual(
+            talos_check.verify_pod(pod("db", pg, "docker.io/library/postgres@" + digest), {"w"})[0],
+            "db")
+        for role, image, running in (
+            ("db", pg, "docker.io/library/postgres@sha256:" + "0" * 64),
+            ("db", PG, PG),
+            ("mongo", pg, pg),
+        ):
+            with self.assertRaises(RuntimeError):
+                talos_check.verify_pod(pod(role, image, running), {"w"})
+
+    def test_helpers_use_core_for_the_vendor_image(self):
+        from tools import checkpoint, talos_check
+
+        vendor = talos_check.REPO + "@sha256:" + "a" * 64
+        specs = {
+            "core": {"containers": [{"image": vendor}], "affinity": {"a": 1}},
+            "db": {"containers": [{"image": talos_check.POSTGRES}], "affinity": {"a": 1}},
+        }
+        with patch.object(checkpoint, "statefulset",
+                          lambda ns, role: {"spec": {"template": {"spec": specs[role]}}}):
+            self.assertEqual(checkpoint.vendor("ns"), (vendor, {"a": 1}))
+            specs["core"]["containers"][0]["image"] = talos_check.POSTGRES
+            with self.assertRaises(RuntimeError):
+                checkpoint.vendor("ns")
+
+    def test_upgrade_tool_uses_the_shared_counts(self):
+        from tools import postgres_upgrade
+
+        self.assertIn("query_to_xml", postgres_upgrade.COUNTS)
+        script = postgres_upgrade.DUMP.replace("@COUNTS@", postgres_upgrade.COUNTS.strip())
+        self.assertNotIn("@COUNTS@", script)
+        self.assertIn("mv /pg/migrate/counts.partial /pg/migrate/counts", script)
+        self.assertLess(script.index("pg_dump"), script.index("counts.partial\nmv"))

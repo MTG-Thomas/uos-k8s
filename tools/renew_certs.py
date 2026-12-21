@@ -81,12 +81,11 @@ def generator(ns, image, affinity):
 
 def issue(ns, days):
     """Run the reviewed generators in renewal mode and return the new cert keys."""
-    db = checkpoint.statefulset(ns, "db")["spec"]["template"]["spec"]
     talos.kube(
         "create",
         "-f",
         "-",
-        obj=generator(ns, db["containers"][0]["image"], db["affinity"]),
+        obj=generator(ns, *checkpoint.vendor(ns)),
     )
     try:
         talos.kube(

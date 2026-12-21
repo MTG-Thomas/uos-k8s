@@ -1,6 +1,6 @@
 # UniFi OS Server without a systemd daemon
 
-**uos-direct 0.5.0 · UniFi OS Server 6.0.24 · Linux amd64 · isolated experiment**
+**uos-direct 0.6.0 · UniFi OS Server 6.0.24 · Linux amd64 · isolated experiment**
 
 The [multi-node lab](../docs/multi.md) runs seven pods on three workers. Optional `preferredNodes` entries influence initial placement. A local persistent volume can tie its pod to a worker even after the placement preference changes.
 
@@ -98,6 +98,24 @@ kubectl --context "$CTX" -n "$NS" port-forward pod/study-app-0 8443:443
 ```
 
 In another terminal, inspect `https://127.0.0.1:8443/api/system` and `/proxy/network/status` using the lab certificate. The generated MongoDB pair lasts 90 days. Renew both peers together during a planned stop and restart with the new pair. Retain the original PostgreSQL passwords. Replacing the Secret alone does not change database roles. Uninstall retains the claims and the separately created Secret.
+
+## Upstream PostgreSQL for Core and Identity
+
+With `layout=split`, `database.image` runs the db pod on an upstream
+`postgres` image pinned by digest. Identity then starts through
+[`postgres/identity.sh`](postgres/identity.sh). It changes one 23-byte
+string in the container's copy of `/usr/sbin/ulp-go-app`: the xorm
+column lookup that PostgreSQL 15 and later reject. Both hashes are checked
+before and after the patch. Any other binary stops the pod.
+
+[`postgres/db.sh`](postgres/db.sh) keeps the new cluster in `/pg/<major>`
+and never opens the vendor's `/pg/main`. Move an existing console with
+[`tools/postgres_upgrade.py`](../tools/postgres_upgrade.py), not by
+setting the value. The tool dumps the 14 databases with every table's row
+count, and the new cluster serves clients only after every count matches.
+Its `--rollback` returns to `/pg/main`. Each script refuses to start the
+cluster the other one superseded, so changing the value by hand cannot
+serve stale data. See [the upgrade record](../docs/recovery.md#postgresql-19-for-core-and-identity).
 
 ## What remains
 

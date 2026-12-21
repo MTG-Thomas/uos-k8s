@@ -1,0 +1,14 @@
+# Override for lab/compose.yaml. Paths resolve from lab/.
+# Runs Core and Identity's database on the upstream postgres image through
+# lab/postgres/db.sh, and starts Identity through lab/postgres/identity.sh,
+# which patches the one xorm query PostgreSQL 15 and later reject.
+services:
+  db:
+    image: ${PG_IMAGE:?Use the pinned upstream postgres manifest}
+    entrypoint: ["/bin/bash", "/lab/postgres/db.sh"]
+    volumes:
+      - ./postgres:/lab/postgres:ro
+  identity:
+    entrypoint: ["/bin/bash", "/x/identity.sh"]
+    volumes:
+      - ./postgres/identity.sh:/x/identity.sh:ro

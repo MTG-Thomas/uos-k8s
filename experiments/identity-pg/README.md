@@ -52,6 +52,34 @@ Both strings are present in `/usr/sbin/ulp-go-app`. PostgreSQL 14 reads
 `$1AND` as a parameter and a keyword. From 15 on, the lexer rejects a
 parameter that runs straight into letters.
 
+## Patch it in the container
+
+The fix needs one moved space. The fragment
+`AND s.table_schema = $2` occurs once in `ulp-go-app`, at byte 31084966.
+[`lab/postgres/identity.sh`](../../lab/postgres/identity.sh) replaces it
+with ` AND s.table_schema =$2`: same 23 bytes, valid SQL, a space before
+`AND`. It checks the SHA-256 before (`b989a60d…`) and after (`a580550f…`)
+and runs the usual launcher. The image and its digest stay unchanged.
+
+[compose.pg19.yaml](compose.pg19.yaml) runs it locally against upstream
+PostgreSQL 19.0, with [`lab/postgres/db.sh`](../../lab/postgres/db.sh)
+restoring dumps taken from a vendor 14 cluster:
+
+```sh
+export UOS_IMAGE=uosserver@sha256:<pinned manifest> COMPOSE_DISABLE_ENV_FILE=1
+export PG_IMAGE=postgres@sha256:f8f9045d6c44914ba11f543c384de341695e210d2af440c6b82a409de20a80c6
+docker compose -p uos-ulp-pg19 -f lab/compose.yaml up -d --wait db core identity
+# Stop core and identity, then pg_dump -Fc each database to /pg/migrate in db
+# and write counts.sql's output to /pg/migrate/counts.
+docker compose -p uos-ulp-pg19 -f lab/compose.yaml -f experiments/identity-pg/compose.pg19.yaml up -d --wait db core identity
+docker compose -p uos-ulp-pg19 -f lab/compose.yaml -f experiments/identity-pg/compose.pg19.yaml restart identity
+```
+
+On 2026-12-21 Identity started three times on 19.0 with no errors. Going
+back to the plain lab compose started the untouched 14.25 cluster and the
+original binary. The vendor image's `postgres` is uid 100. The upstream
+image's is 999, so `db.sh` takes ownership of the dumps before restoring.
+
 ## Upstream
 
 Checked with the public Go module proxy:

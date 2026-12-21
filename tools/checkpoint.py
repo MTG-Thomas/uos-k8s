@@ -70,6 +70,20 @@ def statefulset(ns, role):
     return talos.get("statefulset", "-n", ns, f"{RELEASE}-{role}")
 
 
+def vendor(ns):
+    """The pinned vendor image and node affinity that every role shares.
+
+    Core always runs the vendor image; db may run upstream PostgreSQL.
+    """
+    spec = statefulset(ns, "core")["spec"]["template"]["spec"]
+    image = spec["containers"][0]["image"]
+    talos.require(
+        image.startswith(talos_check.REPO + "@sha256:"),
+        "Unexpected image",
+    )
+    return image, spec["affinity"]
+
+
 def scale(ns, role, replicas):
     kube("-n", ns, "scale", f"statefulset/{RELEASE}-{role}", f"--replicas={replicas}")
 
@@ -401,12 +415,7 @@ def now():
 def checkpoint(ns, out):
     talos.target()
     out.mkdir(parents=True, exist_ok=False)
-    db = statefulset(ns, "db")["spec"]["template"]["spec"]
-    image, affinity = db["containers"][0]["image"], db["affinity"]
-    talos.require(
-        image.startswith(talos_check.REPO + "@sha256:"),
-        "Unexpected image",
-    )
+    image, affinity = vendor(ns)
     before = identity(ns)
     manifest = {
         "namespace": ns,
@@ -556,6 +565,7 @@ def restore(source, ns, folder):
     ).stdout
     values = json.loads(values)
     values["siteManagerMqttIPv4"] = []
+    image, affinity = vendor(source)
 
     def fill(role):
         sts = statefulset(source, role)
@@ -565,7 +575,6 @@ def restore(source, ns, folder):
             "-",
             obj=claim(ns, role, sts["spec"]["volumeClaimTemplates"][0]),
         )
-        spec = sts["spec"]["template"]["spec"]
 
         def write(pod):
             with open(folder / f"{role}.tar", "rb") as f:
@@ -577,9 +586,7 @@ def restore(source, ns, folder):
                     f"Restored {role} differs",
                 )
 
-        run_helper(
-            ns, role, spec["containers"][0]["image"], spec["affinity"], True, write
-        )
+        run_helper(ns, role, image, affinity, True, write)
         print("restored", role, flush=True)
 
     with ThreadPoolExecutor(len(CLAIMS)) as pool:

@@ -8,7 +8,7 @@ The installer contains a complete appliance. The same image also runs Core, Iden
 
 | Chart | Layout | Runtime evidence |
 | --- | --- | --- |
-| [uos-direct 0.5.0](lab/README.md) | Seven individual pods with `layout=split`. The default grouped layout keeps five application containers in one pod alongside two database pods. | [Talos qualification](docs/talos.md), [three workers](docs/multi.md), [seven pods on one node](docs/split.md) and [grouped baseline](docs/kind.md). |
+| [uos-direct 0.6.0](lab/README.md) | Seven individual pods with `layout=split`. The default grouped layout keeps five application containers in one pod alongside two database pods. | [Talos qualification](docs/talos.md), [three workers](docs/multi.md), [seven pods on one node](docs/split.md) and [grouped baseline](docs/kind.md). |
 | [uos 0.1.1](docs/lab.md) | One system container with the vendor boot sequence, delegated cgroups and one retained claim. | Independent storage, database and certificate smoke checks. |
 
 Both charts use the locked vendor image. Only the direct chart has been booted on Kubernetes here. Login and recovery from backup remain unverified. Adoption was verified with [emulated devices](experiments/emulator/README.md), not hardware. The Linux host discovery and update helpers are outside this project.

@@ -206,12 +206,13 @@ failed its schema sync with `trailing junk after parameter at or near
 into a keyword, and that query in the vendor binary does exactly that. The tool's
 `--rollback` restored `main14`. The console then matched the checkpoint's
 identity exactly, including the PostgreSQL system identifier. Moving to
-16 must wait for a ULP build with that query fixed. It cannot be fixed
-from outside the image. The query is xorm's PostgreSQL column lookup, run
+16 needed that query fixed. The query is xorm's PostgreSQL column lookup, run
 by ULP's schema sync on every start once its tables exist. ULP vendors
 xorm v1.0.3, which appends `AND s.table_schema = $2` without a leading
 space. Upstream fixed it in v1.0.5. See
-[the reproduction](../experiments/identity-pg/README.md).
+[the reproduction](../experiments/identity-pg/README.md). Chart 0.6.0
+moves the space in the container's copy of the binary; see
+[PostgreSQL 19](#postgresql-19-for-core-and-identity).
 
 **MongoDB 3.6.23.** The live configuration and [Network launcher](../lab/network/network.sh)
 already set `db.mongo.local=false`. Network connects to loopback port
@@ -232,3 +233,51 @@ Check indexes, statistics, historical data, auth, TLS, backup and restart.
 For a replica set, test driver discovery of every advertised member and
 primary failover. A single loopback proxy cannot provide that by itself.
 Separate the version change from any high-availability redesign.
+
+## PostgreSQL 19 for Core and Identity
+
+Chart 0.6.0's `database.image` runs Core and Identity's three databases
+on upstream `postgres:19-trixie`
+(`sha256:f8f9045d…a80c6`, 19.0-2.pgdg13+1) instead of the vendor's 14.25.
+Identity starts through [`lab/postgres/identity.sh`](../lab/postgres/identity.sh),
+which moves one space in ULP's xorm query and checks the binary's hash
+before and after. [`tools/postgres_upgrade.py`](../tools/postgres_upgrade.py)
+moves a console:
+
+1. Requires the release on this chart version, db on the vendor image, and
+   free space for three times the databases.
+2. Records the console identity and counts, then stops Network, Core and
+   Identity.
+3. In the vendor pod, moves any earlier attempt into `/pg/retired-<time>`,
+   runs `pg_dump -Fc` (16.16 client) for each database into `/pg/migrate`
+   and writes [every table's row count](../lab/postgres/counts.sql).
+4. Sets `database.image` with `helm upgrade --reuse-values`. On its first
+   start, [`lab/postgres/db.sh`](../lab/postgres/db.sh) creates
+   `/pg/19` with the same roles, passwords and `pg_hba` rules, restores
+   the dumps as each database's owner and compares the counts. It writes
+   `/pg/19.initialized` and serves clients only if all of them match.
+5. Starts the roles and compares Core, Network and broker identity and the
+   site, device and admin counts. The PostgreSQL system identifier
+   changes. Restarts Identity once more and compares again.
+
+`/pg/main` is never written after the dump. `--rollback` marks
+`/pg/rollback` and sets the vendor image again, which serves `/pg/main`
+as it was at the dump. Changes made on 19 stay in `/pg/19` until the next
+upgrade retires them. Each `db.sh` refuses the cluster the other one
+superseded: a hand-made `helm upgrade` that drops `database.image` stops
+db with `/pg/19 holds the live data` instead of serving stale data.
+
+**Rehearsal on 2026-12-21.** Restored checkpoint `20261220T171238Z` into
+`uos-restore` with chart 0.6.0 in 376 s, identity and counts matching.
+
+| Step | Result |
+| --- | --- |
+| Upgrade | 218 s. 80 tables restored with equal counts; identity and counts equal; Identity on the patched binary with no errors |
+| `helm upgrade` dropping `database.image` | db stopped with the guard message. Setting it again returned to 19. Identity exits 2 while its database is down and recovered once restarted |
+| `--rollback` | 14.25 on `/pg/main`, identity and counts equal |
+| Upgrade again | 253 s. The previous `/pg/19`, dumps and rollback mark moved to `/pg/retired-20261221T011516Z` |
+| `checkpoint.py checkpoint` | 488 s offline, identity including the new system identifier equal. db archive 277 MB, as it holds both clusters |
+
+A local Docker run first showed that the upstream image's `postgres` is
+uid 999, not the vendor's 100, so `db.sh` takes ownership of the dumps
+before restoring.

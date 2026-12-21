@@ -15,6 +15,12 @@ else:
 
 REPO = os.environ.get("UOS_IMAGE_REPOSITORY", "registry.example.org/uos-lab-server")
 ROLES = {name.removeprefix("split-") for name in check.SPLIT.workloads}
+# The chart's database.image: upstream PostgreSQL for Core and Identity in place
+# of the vendor's 14. Only db may run it, and only at this reviewed digest.
+POSTGRES = os.environ.get(
+    "UOS_POSTGRES_IMAGE",
+    "docker.io/library/postgres@sha256:f8f9045d6c44914ba11f543c384de341695e210d2af440c6b82a409de20a80c6",
+)
 
 
 def execute(role, script):
@@ -59,17 +65,21 @@ def verify_pod(pod, workers):
         "Unexpected container",
     )
     image = REPO + "@" + check.PIN["manifest"]
+    main = spec["containers"][0]["image"]
+    upstream = role == "db" and main == POSTGRES
     require(
-        all(
-            c["image"] == image
-            for c in spec["containers"] + spec.get("initContainers", [])
-        ),
+        (main == image or upstream)
+        and all(c["image"] == image for c in spec.get("initContainers", [])),
         "Unexpected image",
     )
     containers = status.get("containerStatuses", [])
     require(len(containers) == 1 and containers[0]["ready"], f"{role} not ready")
     running = containers[0]
-    accepted = {check.PIN["manifest"], check.PIN["config"]}
+    accepted = (
+        {POSTGRES.split("@")[1]}
+        if upstream
+        else {check.PIN["manifest"], check.PIN["config"]}
+    )
     require(
         running["imageID"].split("@")[-1].removeprefix("containerd://") in accepted,
         f"Unexpected running image for {role}",

@@ -90,6 +90,19 @@ spec:
       containers:
         {{- if eq $component "db" }}
         - name: db
+          {{- if include "direct.database" $ }}
+          image: {{ $.Values.database.image | quote }}
+          imagePullPolicy: IfNotPresent
+          {{- include "direct.resources" (dict "root" $ "component" $component) | nindent 10 }}
+          command: ["/bin/bash", "/lab/postgres/db.sh"]
+          lifecycle:
+            preStop:
+              exec:
+                command:
+                  - /bin/bash
+                  - -ec
+                  - exec runuser -u postgres -- "/usr/lib/postgresql/$PG_MAJOR/bin/pg_ctl" -D "/pg/$PG_MAJOR" stop -m fast -W
+          {{- else }}
           {{- include "direct.container" (dict "root" $ "component" $component) | nindent 10 }}
           command: ["/bin/bash", "/lab/db.sh"]
           # SIGTERM waits indefinitely for persistent application sessions.
@@ -104,6 +117,7 @@ spec:
                     version=$(cat /pg/main/PG_VERSION)
                     [[ $version =~ ^(14|16)$ ]]
                     exec runuser -u postgres -- "/usr/lib/postgresql/$version/bin/pg_ctl" -D /pg/main stop -m fast -W
+          {{- end }}
           env:
             - {name: AUTH_MODE, value: mounted}
           volumeMounts:
@@ -158,7 +172,7 @@ spec:
         {{- if or (eq $component "app") (eq $component "identity") }}
         - name: identity
           {{- include "direct.container" (dict "root" $ "component" $component) | nindent 10 }}
-          {{- include "direct.command" (dict "layout" $.Values.layout "script" "start") | nindent 10 }}
+          {{- include "direct.command" (dict "layout" $.Values.layout "script" (ternary "identity" "start" (and (eq $component "identity") (include "direct.database" $ | eq "true")))) | nindent 10 }}
           env:
             {{- if $split }}
             {{- include "direct.peerEnv" $peer | nindent 12 }}
@@ -259,6 +273,10 @@ spec:
               {{- range $path, $_ := $.Files.Glob "{db.sh,core/*.sh,core/*.py,identity/*.sh,network/*.sh}" }}
               - key: {{ replace "/" "-" $path }}
                 path: {{ $path }}
+              {{- end }}
+              {{- if include "direct.database" $ }}
+              - {key: postgres-db.sh, path: postgres/db.sh}
+              - {key: postgres-counts.sql, path: postgres/counts.sql}
               {{- end }}
         {{- else }}
         {{- /* A directory subPath can become empty when kubelet retires the

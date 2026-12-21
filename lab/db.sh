@@ -8,6 +8,14 @@ version=14
 [[ -s /pg/main/PG_VERSION ]] && version=$(cat /pg/main/PG_VERSION)
 [[ $version =~ ^(14|16)$ ]] || { echo "Unsupported PostgreSQL data version" >&2; exit 1; }
 bin=/usr/lib/postgresql/$version/bin
+# After tools/postgres_upgrade.py the live data is in /pg/<major> on the
+# upstream image, and /pg/main is the stale pre-upgrade copy. Serve it again
+# only after `postgres_upgrade.py --rollback` has marked the rollback.
+for marker in /pg/[0-9]*.initialized; do
+    [[ -e $marker && ! -e /pg/rollback ]] || continue
+    echo "${marker%.initialized} holds the live data. Keep database.image, or run tools/postgres_upgrade.py --rollback." >&2
+    exit 1
+done
 clients=samenet
 if [[ ${AUTH_MODE:-generate} == mounted ]]; then
     # Pods can live on different subnets. The chart also restricts the source

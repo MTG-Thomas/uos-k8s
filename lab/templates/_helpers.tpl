@@ -13,9 +13,13 @@ app.kubernetes.io/instance: {{ .Release.Name | quote }}
 
 {{/* Call with (dict "root" $ "component" $component). */}}
 {{- define "direct.container" -}}
-{{- $r := index (.root.Values.resources | default dict) .component | default dict }}
 image: {{ include "direct.image" .root | quote }}
 imagePullPolicy: IfNotPresent
+{{ include "direct.resources" . }}
+{{- end -}}
+
+{{- define "direct.resources" -}}
+{{- $r := index (.root.Values.resources | default dict) .component | default dict -}}
 resources:
   requests:
     cpu: {{ dig "requests" "cpu" "100m" $r | quote }}
@@ -53,11 +57,28 @@ command: ["/bin/bash", "/lab/{{ .script }}.sh"]
   "rabbit" (list "network/rabbit.sh")
   "network" (list "network/network.sh" "network/check-mongo.sh" "network/ready.sh")
   "tunnel" (list "network/tunnel.sh") }}
+{{- if include "direct.database" . }}
+  {{- $_ := set $files "db" (list "postgres/db.sh" "postgres/counts.sql") }}
+  {{- $_ := set $files "identity" (list "postgres/identity.sh" "identity/start.sh" "identity/ready.sh") }}
+{{- end }}
 {{- if include "direct.network11" . }}
   {{- $_ := set $files "network" (list "network11/network.sh" "network11/systemctl.sh" "network/ready.sh") }}
   {{- $_ := set $files "netdb" (list "network11/netdb.sh") }}
 {{- end }}
 {{- toJson $files -}}
+{{- end -}}
+
+{{/* Non-empty when Core and Identity use an upstream PostgreSQL image. */}}
+{{- define "direct.database" -}}
+{{- with (.Values.database | default dict).image -}}
+  {{- if ne $.Values.layout "split" -}}
+    {{- fail "database.image requires the split layout" -}}
+  {{- end -}}
+  {{- if not (regexMatch "^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+@sha256:[a-f0-9]{64}$" .) -}}
+    {{- fail "Set database.image to an upstream postgres image by digest" -}}
+  {{- end -}}
+true
+{{- end -}}
 {{- end -}}
 
 {{/* Non-empty when the opt-in Network 11 rehearsal is enabled. */}}
