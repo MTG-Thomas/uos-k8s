@@ -1,6 +1,6 @@
 # UniFi OS Server without a systemd daemon
 
-**uos-direct 0.8.1 · UniFi OS Server 6.0.24 · Linux amd64 · isolated experiment**
+**uos-direct 0.8.2 · UniFi OS Server 6.0.24 · Linux amd64 · isolated experiment**
 
 The [multi-node lab](../docs/multi.md) runs seven pods on three workers. Optional `preferredNodes` entries influence initial placement. A local persistent volume can tie its pod to a worker even after the placement preference changes.
 
@@ -56,8 +56,18 @@ Use a recent Docker engine with Compose, the isolated bridge gateway mode, and e
 
 1. [db.sh](db.sh) initializes on loopback and a local socket before opening the database listener. The [identity launcher](identity/README.md) bypasses its local database provisioning hook. Mounted credentials go to memory-backed override directories in the application containers.
 2. [Core's launcher](core/start.sh) seeds metadata, configures the remote database and runs the vendor pre-start hook. The hook still tries local PostgreSQL. Its exit code alone cannot establish readiness. nginx and Core stay together because the hook reloads nginx, writes its configuration and uses a local socket.
-3. [manager.py](core/manager.py) owns `org.freedesktop.systemd1` on the container's private D-Bus. It exposes a narrow read-only interface for [unit discovery and properties](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.systemd1.html). A TCP listener drives each active state and property change. A unit turns active at once, and inactive only after its listener has been missing for 30 s: in the split layout the bridged health probe for ULP can briefly time out while Network is busy, and each flip made Core reload nginx and drop browser connections. Missing agents stay inactive. Separate HTTP probes check actual readiness. [launch.py](core/launch.py) hands Node 24 a real Unix listener on file descriptor 3. Audit delivery has not been tested.
+3. [manager.py](core/manager.py) owns `org.freedesktop.systemd1` on the container's private D-Bus. It exposes a narrow read-only interface for [unit discovery and properties](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.systemd1.html). A TCP listener drives each active state and property change. A unit turns active at once, and inactive only after its listener has been missing for 2 minutes: in the split layout the bridged health probe for ULP (10 s timeout) can time out for tens of seconds while Network is busy, and each flip made Core reload nginx and drop browser connections. Missing agents stay inactive. Separate HTTP probes check actual readiness. [launch.py](core/launch.py) hands Node 24 a real Unix listener on file descriptor 3. Audit delivery has not been tested.
 4. [Network and the broker](network/README.md) start under container supervision. Network's single supported service command only checks a running database. Core's request to enable Network through systemctl can still fail. The deployment already starts Network independently. This adapter cannot install, restart, repair or upgrade applications through the console.
+
+## Health checks and restarts
+
+The chart is deliberately slow to react, since it runs the console in a way the vendor never tested.
+
+- There are no liveness or startup probes. Kubernetes restarts a container only when its process exits or passes its memory limit. Readiness probes only report state, and the headless Services publish unready peers, so a failed probe never cuts traffic.
+- A role reports unready only after 2 minutes of failures: a probe every 15 s and 8 failures in a row (`probes` in [values.yaml](values.yaml)). Probe commands allow 10 s per HTTP call. RabbitMQ's probe starts an Erlang VM, so it runs every 30 s.
+- Inside Core, a unit reads inactive only after its bridged health check has failed for 2 minutes (see step 3 above).
+- Pods get 180 s to stop before Kubernetes kills them. Each PostgreSQL pod runs a fast shutdown first.
+- No role has a CPU limit. Core and Identity request 250m CPU, so a busy shared worker still gives them a fair share. Memory limits stay well above observed use (Core about 200 MiB of 2 GiB; Network about 1 GiB of 3 GiB).
 
 ## Render and try the Helm chart
 

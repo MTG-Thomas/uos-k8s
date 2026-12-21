@@ -24,7 +24,7 @@ spec:
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
-      terminationGracePeriodSeconds: 90
+      terminationGracePeriodSeconds: 180
       securityContext:
         seccompProfile: {type: RuntimeDefault}
       nodeSelector:
@@ -76,7 +76,7 @@ spec:
           readinessProbe:
             exec:
               command: ["/bin/bash", "-ec", "runuser -u postgres -- psql -XAtqc 'select 1' | grep -qx 1"]
-            timeoutSeconds: 5
+            {{- include "direct.probe" (dict "root" $ "timeout" 15) | nindent 12 }}
       volumes:
         - name: scripts-netdb
           configMap:

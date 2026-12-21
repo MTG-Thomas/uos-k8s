@@ -39,7 +39,7 @@ spec:
             - a1ewuiz2p7wdvw-ats.iot.us-west-2.amazonaws.com
         {{- end }}
       {{- end }}
-      terminationGracePeriodSeconds: 90
+      terminationGracePeriodSeconds: 180
       securityContext:
         seccompProfile: {type: RuntimeDefault}
       nodeSelector:
@@ -132,7 +132,7 @@ spec:
           readinessProbe:
             exec:
               command: ["/bin/bash", "-ec", "runuser -u postgres -- psql -XAtqc 'select 1' | grep -qx 1"]
-            timeoutSeconds: 5
+            {{- include "direct.probe" (dict "root" $ "timeout" 15) | nindent 12 }}
         {{- else if eq $component "mongo" }}
         - name: mongo
           {{- include "direct.container" (dict "root" $ "component" $component) | nindent 10 }}
@@ -144,7 +144,7 @@ spec:
           readinessProbe:
             exec:
               command: ["/bin/bash", "/lab/mongo-ready.sh"]
-            timeoutSeconds: 5
+            {{- include "direct.probe" (dict "root" $ "timeout" 15) | nindent 12 }}
         {{- else }}
         {{- if or (eq $component "app") (eq $component "core") }}
         - name: core
@@ -171,7 +171,7 @@ spec:
           readinessProbe:
             exec:
               command: ["/bin/bash", "/lab/ready.sh"]
-            timeoutSeconds: 8
+            {{- include "direct.probe" (dict "root" $ "timeout" 25) | nindent 12 }}
         {{- end }}
         {{- if or (eq $component "app") (eq $component "identity") }}
         - name: identity
@@ -196,7 +196,7 @@ spec:
           readinessProbe:
             exec:
               command: ["/bin/bash", "/lab/ready.sh"]
-            timeoutSeconds: 8
+            {{- include "direct.probe" (dict "root" $ "timeout" 25) | nindent 12 }}
         {{- if and (eq $component "identity") $directory }}
         # Shares the pod's loopback with ULP. Core reaches it over the bridge.
         - name: directory
@@ -213,8 +213,8 @@ spec:
           readinessProbe:
             exec:
               # The application's own JSON 404. Its admin API would log each probe.
-              command: ["/bin/bash", "-ec", "curl -sS --max-time 3 http://127.0.0.1:13080/ | grep -qF '\"path / was not found\"'"]
-            timeoutSeconds: 5
+              command: ["/bin/bash", "-ec", "curl -sS --max-time 10 http://127.0.0.1:13080/ | grep -qF '\"path / was not found\"'"]
+            {{- include "direct.probe" (dict "root" $ "timeout" 15) | nindent 12 }}
         {{- end }}
         {{- end }}
         {{- if or (eq $component "app") (eq $component "tunnel") }}
@@ -235,7 +235,7 @@ spec:
           readinessProbe:
             exec:
               command: ["/bin/bash", "-ec", "mongo 127.0.0.1:27117/ace --quiet --eval 'db.runCommand({ping:1}).ok' | grep -qx 1"]
-            timeoutSeconds: 5
+            {{- include "direct.probe" (dict "root" $ "timeout" 15) | nindent 12 }}
         {{- end }}
         {{- if or (eq $component "app") (eq $component "rabbit") }}
         - name: rabbit
@@ -255,8 +255,8 @@ spec:
           readinessProbe:
             exec:
               command: ["/bin/bash", "-ec", "runuser -u rabbitmq -- env HOME=/var/lib/rabbitmq ERL_FLAGS='+S 2:2' rabbitmq-diagnostics -q check_running"]
-            periodSeconds: 20
-            timeoutSeconds: 10
+            # Each probe starts an Erlang VM: run it less often.
+            {{- include "direct.probe" (dict "root" $ "timeout" 30 "period" 30) | nindent 12 }}
         {{- end }}
         {{- if or (eq $component "app") (eq $component "network") }}
         - name: network
@@ -283,7 +283,7 @@ spec:
           readinessProbe:
             exec:
               command: ["/bin/bash", "/lab/ready.sh"]
-            timeoutSeconds: 10
+            {{- include "direct.probe" (dict "root" $ "timeout" 60) | nindent 12 }}
         {{- end }}
         {{- end }}
       volumes:

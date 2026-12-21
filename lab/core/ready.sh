@@ -6,6 +6,6 @@ set -euo pipefail
 # expiring cached value and refreshed it over HTTP. The HTTPS /api/system is
 # answered by the same Core process without that round trip (4-14 ms during
 # the stalls of 2026-12-19). See docs/talos.md.
-code=$(curl -ksS --max-time 3 -o /dev/null -w '%{http_code}' https://127.0.0.1/api/ping)
+code=$(curl -ksS --max-time 10 -o /dev/null -w '%{http_code}' https://127.0.0.1/api/ping)
 [[ $code == 204 || $code == 200 ]]
-curl -kfsS --max-time 3 https://127.0.0.1/api/system | jq -e 'type == "object" and length > 0' >/dev/null
+curl -kfsS --max-time 10 https://127.0.0.1/api/system | jq -e 'type == "object" and length > 0' >/dev/null

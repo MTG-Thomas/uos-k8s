@@ -52,11 +52,11 @@ class SplitTest(unittest.TestCase):
         for role in ROLES:
             pod = self.objects["StatefulSet", role]["spec"]["template"]["spec"]
             resources = pod["containers"][0]["resources"]
-            expected = (
-                {"requests": {"cpu": "500m", "memory": "2Gi"}, "limits": {"memory": "3Gi"}}
-                if role == "network"
-                else {"requests": {"cpu": "100m", "memory": "256Mi"}, "limits": {"memory": "2Gi"}}
-            )
+            expected = {
+                "network": {"requests": {"cpu": "500m", "memory": "2Gi"}, "limits": {"memory": "3Gi"}},
+                "core": {"requests": {"cpu": "250m", "memory": "512Mi"}, "limits": {"memory": "2Gi"}},
+                "identity": {"requests": {"cpu": "250m", "memory": "256Mi"}, "limits": {"memory": "2Gi"}},
+            }.get(role, {"requests": {"cpu": "100m", "memory": "256Mi"}, "limits": {"memory": "2Gi"}})
             self.assertEqual(resources, expected, role)
         custom = render("split", LAB, "--set", "resources.db.limits.memory=3Gi")
         db = next(
@@ -67,6 +67,31 @@ class SplitTest(unittest.TestCase):
             db["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"],
             {"memory": "3Gi"},
         )
+
+    def test_probes_only_report_readiness_and_wait_for_sustained_failure(self):
+        variants = (
+            [],
+            ["--set", "directory.enabled=true,network11.enabled=true",
+             "--set-string", f"database.image={PG},network11.postgresImage={PG}"],
+        )
+        for options in variants:
+            rendered = render("split", LAB, *options)
+            self.assertEqual(rendered.returncode, 0, rendered.stderr)
+            pods = [d["spec"]["template"]["spec"] for d in yaml.safe_load_all(rendered.stdout)
+                    if d and d["kind"] == "StatefulSet"]
+            for pod in pods:
+                self.assertEqual(pod["terminationGracePeriodSeconds"], 180)
+                self.assertNotIn("restartPolicy", pod)
+                for c in pod["containers"]:
+                    self.assertNotIn("livenessProbe", c, c["name"])
+                    self.assertNotIn("startupProbe", c, c["name"])
+                    probe = c["readinessProbe"]
+                    self.assertGreaterEqual(probe["periodSeconds"] * probe["failureThreshold"], 120, c["name"])
+                    self.assertGreaterEqual(probe["timeoutSeconds"], 15, c["name"])
+                    self.assertNotIn("cpu", c["resources"].get("limits", {}), c["name"])
+        for script in ("core/ready.sh", "identity/ready.sh", "network/ready.sh"):
+            for limit in __import__("re").findall(r"--max-time (\d+)", (LAB / script).read_text()):
+                self.assertGreaterEqual(int(limit), 10, script)
 
     def test_layout_and_projections(self):
         locked = json.loads((ROOT / "charts/uos/release.json").read_text())
@@ -205,8 +230,8 @@ class SplitTest(unittest.TestCase):
             if not line.lstrip().startswith("#")
         )
         self.assertNotIn("11081", script)
-        self.assertIn("--max-time 3 https://127.0.0.1/api/system", script)
-        self.assertIn("--max-time 3 -o /dev/null -w '%{http_code}' https://127.0.0.1/api/ping", script)
+        self.assertIn("--max-time 10 https://127.0.0.1/api/system", script)
+        self.assertIn("--max-time 10 -o /dev/null -w '%{http_code}' https://127.0.0.1/api/ping", script)
 
     def test_launcher_edit_only_rolls_its_owner(self):
         with TemporaryDirectory() as directory:

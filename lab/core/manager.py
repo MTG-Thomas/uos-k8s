@@ -27,7 +27,7 @@ STATUS_UNITS = {"network": "unifi.service", "identity": "ulp-go.service"}
 # Network is busy, would otherwise flip the unit. Each flip makes Core rewrite
 # and reload nginx, which drops open browser connections. systemd likewise
 # keeps a unit active while its process runs.
-GRACE = 30
+GRACE = 120
 
 
 def settle(active, missing, present):

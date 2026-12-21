@@ -301,7 +301,7 @@ async def keep_warm():
 
 
 def available(port, path):
-    conn = http.client.HTTPConnection(LOCAL, port, timeout=2)
+    conn = http.client.HTTPConnection(LOCAL, port, timeout=10)
     try:
         conn.request("GET", path)
         response = conn.getresponse()

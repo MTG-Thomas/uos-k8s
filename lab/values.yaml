@@ -29,10 +29,27 @@ imagePullSecrets: []
 # Request what Network really uses so the scheduler does not overpack a
 # shared worker: a 1Gi request with a 4Gi limit let it reach 2.6 GB and
 # exhaust a 7.9 GB worker on 2026-12-20.
+#
+# Core and Identity answer the browser. Their CPU requests set their share
+# of a contended worker: at 100m, a shared worker's load left ULP's
+# /api/v2/info taking up to 30 s. Core requests what it uses plus headroom
+# so node memory pressure evicts other pods first. No role has a CPU limit.
 resources:
   network:
     requests: {cpu: 500m, memory: 2Gi}
     limits: {memory: 3Gi}
+  core:
+    requests: {cpu: 250m, memory: 512Mi}
+  identity:
+    requests: {cpu: 250m}
+# Readiness timing for every role. Readiness only reports state: the chart
+# defines no liveness or startup probes, so Kubernetes restarts a container
+# only when its process exits or exceeds its memory limit, and the headless
+# Services publish unready peers. A role reports unready after
+# periodSeconds x failureThreshold of continuous failure (2 minutes).
+probes:
+  periodSeconds: 15
+  failureThreshold: 8
 # Core and Identity's PostgreSQL. Empty keeps the vendor image's 14. An
 # upstream postgres image by digest moves both to its major version: run
 # tools/postgres_upgrade.py, which dumps the 14 cluster first. Identity

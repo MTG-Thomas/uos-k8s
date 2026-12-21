@@ -18,6 +18,19 @@ imagePullPolicy: IfNotPresent
 {{ include "direct.resources" . }}
 {{- end -}}
 
+{{- /*
+Readiness timing. Readiness only reports state: there are no liveness or
+startup probes, so a failed probe never restarts a container, and the
+headless Services publish unready peers. Ask for a sustained failure before
+a role reports unready, and allow slow answers on a busy shared worker.
+*/}}
+{{- define "direct.probe" -}}
+{{- $p := .root.Values.probes | default dict -}}
+timeoutSeconds: {{ .timeout }}
+periodSeconds: {{ .period | default (dig "periodSeconds" 15 $p) }}
+failureThreshold: {{ dig "failureThreshold" 8 $p }}
+{{- end }}
+
 {{- define "direct.resources" -}}
 {{- $r := index (.root.Values.resources | default dict) .component | default dict -}}
 resources:
