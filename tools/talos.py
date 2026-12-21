@@ -22,6 +22,15 @@ def sizes():
     return yaml.safe_load((ROOT / "talos/values.yaml").read_text())["storage"]
 
 
+# Network 11's database claim, from chart mode network11. Not part of a
+# fresh install, so it is not in talos/values.yaml.
+NETDB_SIZE = "8Gi"
+
+
+def claim_size(role):
+    return NETDB_SIZE if role == "netdb" else sizes()[role]
+
+
 def __getattr__(name):
     if name == "SIZES":
         return sizes()
@@ -363,7 +372,7 @@ def binding(claim, uid):
         and pv["metadata"]["annotations"]["pv.kubernetes.io/provisioned-by"]
         == "driver.longhorn.io"
         and spec["capacity"]["storage"]
-        == sizes()[claim.removeprefix("state-split-").removesuffix("-0")],
+        == claim_size(claim.removeprefix("state-split-").removesuffix("-0")),
         "Unexpected PV",
     )
     return handle

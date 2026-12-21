@@ -1,12 +1,17 @@
 #!/bin/bash
-# Network 11 rehearsal launcher. Opt-in through network11.enabled on a split
-# layout. Like the console's own app updater, it installs Ubiquiti's
+# Network 11 launcher. Opt-in through network11.enabled on a split layout. Like the console's own app updater, it installs Ubiquiti's
 # packages into the running vendor image, from files on the Network claim,
 # and then starts Java against its own PostgreSQL server.
 set -euo pipefail
 packages=/data/unifi-packages
 want=11.1.61-38169-1
-if [[ $(dpkg-query -W -f '${Version}' unifi) != "$want" ]]; then
+have=$(dpkg-query -W -f '${Version}' unifi)
+if dpkg --compare-versions "$have" gt "$want"; then
+    # A later vendor image bundles a newer Network. Never downgrade it.
+    echo "The image bundles Network $have, newer than the pinned $want. Review the pin before starting." >&2
+    exit 1
+fi
+if [[ $have != "$want" ]]; then
     cd "$packages"
     sha256sum -c --strict - <<'SUMS'
 e13e0ec75340a0bcb56b900c55663382411915c57a89449677a1e1eb11b19186  unifi-matter-controller-1.0.3.deb

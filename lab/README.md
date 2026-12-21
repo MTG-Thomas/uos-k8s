@@ -1,6 +1,6 @@
 # UniFi OS Server without a systemd daemon
 
-**uos-direct 0.6.0 · UniFi OS Server 6.0.24 · Linux amd64 · isolated experiment**
+**uos-direct 0.7.0 · UniFi OS Server 6.0.24 · Linux amd64 · isolated experiment**
 
 The [multi-node lab](../docs/multi.md) runs seven pods on three workers. Optional `preferredNodes` entries influence initial placement. A local persistent volume can tie its pod to a worker even after the placement preference changes.
 
@@ -116,6 +116,21 @@ count, and the new cluster serves clients only after every count matches.
 Its `--rollback` returns to `/pg/main`. Each script refuses to start the
 cluster the other one superseded, so changing the value by hand cannot
 serve stale data. See [the upgrade record](../docs/recovery.md#postgresql-19-for-core-and-identity).
+
+## Network 11
+
+With `layout=split`, `network11.enabled` installs Ubiquiti's hash-pinned
+Network 11.1.61 and Matter controller packages from the Network claim at
+every start, as the console's own app updater would, and adds a `netdb`
+pod on the same reviewed upstream `postgres` digest. Only Network reaches
+it, with a password from the credentials Secret's `network` key. Network
+11 copies MongoDB into PostgreSQL once and then stops reading it.
+
+The move is one-way. Use [`tools/network11.py`](../tools/network11.py)
+after a checkpoint: `rollback` writes that checkpoint back over every
+claim. Once Network 11 has migrated, Network 10's launcher refuses to
+start on the stale MongoDB copy, and Network 11's refuses an image that
+already bundles a newer Network. See [the experiment](../experiments/network11/README.md).
 
 ## What remains
 

@@ -2,8 +2,9 @@
 
 checkpoint: stop the seven roles in dependency order, copy each of the six
 claims as a numeric-owner tar archive to a local directory, then start the
-roles again and compare console identities. The archives hold database
-passwords, private keys and console identity. Keep them out of Git.
+roles again and compare console identities. With Network 11 its own database
+is an eighth role and a seventh claim. The archives hold database passwords,
+private keys and console identity. Keep them out of Git.
 
 upload and download: keep an off-site copy in Azure Blob Storage with the
 operator's own Entra login. Each file becomes one blob tagged with its SHA-256,
@@ -13,6 +14,10 @@ create and read blobs but not delete them.
 restore: create an isolated namespace with default-deny, copy the release's
 two Secrets, write the archives into new claims and install the same chart.
 The restored console has no route to Site Manager, devices or the tunnel.
+
+rewind (used by tools/network11.py rollback): stop the console and write a
+checkpoint of the same namespace back over its own claims. Everything changed
+since that checkpoint is lost.
 """
 
 import argparse
@@ -40,6 +45,8 @@ else:
 
 RELEASE = "split"
 CLAIMS = ("core", "identity", "network", "rabbit", "db", "mongo")
+# Network 11's own PostgreSQL, present only with chart mode network11.
+NETDB = "netdb"
 # Stop consumers before what they depend on. Start in reverse.
 STOP = (("network",), ("core", "identity"), ("tunnel",), ("rabbit",), ("db", "mongo"))
 SECRETS = ("uos-auth", "uos-pull")
@@ -84,12 +91,40 @@ def vendor(ns):
     return image, spec["affinity"]
 
 
+def network11(ns):
+    return bool(
+        kube(
+            "-n", ns, "get", "statefulset", f"{RELEASE}-{NETDB}",
+            "--ignore-not-found", "-o", "name",
+        ).strip()
+    )
+
+
+def claims(ns):
+    return CLAIMS + ((NETDB,) if network11(ns) else ())
+
+
+def order(ns):
+    """Stop groups for this console. Network 11's database stops with the others."""
+    if not network11(ns):
+        return STOP
+    return STOP[:-1] + (STOP[-1] + (NETDB,),)
+
+
+def archived(manifest):
+    roles = tuple(manifest["claims"])
+    talos.require(
+        set(CLAIMS) <= set(roles) <= set(CLAIMS) | {NETDB}, "Unexpected claims in manifest"
+    )
+    return roles
+
+
 def scale(ns, role, replicas):
     kube("-n", ns, "scale", f"statefulset/{RELEASE}-{role}", f"--replicas={replicas}")
 
 
 def stop(ns):
-    for group in STOP:
+    for group in order(ns):
         for role in group:
             scale(ns, role, 0)
         for role in group:
@@ -106,7 +141,7 @@ def stop(ns):
 
 
 def start(ns):
-    for group in reversed(STOP):
+    for group in reversed(order(ns)):
         for role in group:
             scale(ns, role, 1)
         for role in group:
@@ -349,11 +384,24 @@ def executor(ns):
     return execute
 
 
+# Network 11 keeps its configuration in PostgreSQL and leaves MongoDB as the
+# pre-migration copy.
+NETDB_COUNTS = (
+    "runuser -u postgres -- psql -XAt -d unifi-network -c "
+    "'select (select count(*) from config.site), (select count(*) from config.device), "
+    "(select count(*) from config.admin)' | tr '|' ' '"
+)
+
+
 def counts(ns):
-    out = executor(ns)(
-        "tunnel",
-        'mongo 127.0.0.1:27117/ace --quiet --eval \'print(db.site.count() + " " + db.device.count() + " " + db.admin.count())\'',
-    ).split()
+    if network11(ns):
+        out = executor(ns)(NETDB, NETDB_COUNTS).split()
+    else:
+        out = executor(ns)(
+            "tunnel",
+            'mongo 127.0.0.1:27117/ace --quiet --eval \'print(db.site.count() + " " + db.device.count() + " " + db.admin.count())\'',
+        ).split()
+    talos.require(len(out) == 3 and all(x.isdigit() for x in out), "Unexpected counts")
     return dict(zip(("sites", "devices", "admins"), map(int, out)))
 
 
@@ -444,8 +492,9 @@ def checkpoint(ns, out):
             return entry
 
         # Six parallel exec streams dropped repeatedly on 2026-12-20. Two did not.
+        roles = claims(ns)
         with ThreadPoolExecutor(COPIES) as pool:
-            manifest["claims"] = dict(zip(CLAIMS, pool.map(copy, CLAIMS)))
+            manifest["claims"] = dict(zip(roles, pool.map(copy, roles)))
     finally:
         copied = time.monotonic()
         start(ns)
@@ -538,14 +587,9 @@ def restore(source, ns, folder):
         manifest["namespace"] == source and ns != source,
         "Restore must target a new namespace",
     )
-    for role in CLAIMS:
-        entry = manifest["claims"][role]
-        talos.require(
-            sha256(folder / f"{role}.tar") == entry["sha256"],
-            f"Archive mismatch for {role}",
-        )
+    roles = archived(manifest)
+    verify_archives(folder, manifest)
     started = time.monotonic()
-    namespace(ns, source)
     values = subprocess.run(
         [
             "helm",
@@ -565,7 +609,12 @@ def restore(source, ns, folder):
     ).stdout
     values = json.loads(values)
     values["siteManagerMqttIPv4"] = []
+    talos.require(
+        (NETDB in roles) == bool((values.get("network11") or {}).get("enabled")),
+        "The source's current values do not match the archive's Network version",
+    )
     image, affinity = vendor(source)
+    namespace(ns, source)
 
     def fill(role):
         sts = statefulset(source, role)
@@ -589,8 +638,8 @@ def restore(source, ns, folder):
         run_helper(ns, role, image, affinity, True, write)
         print("restored", role, flush=True)
 
-    with ThreadPoolExecutor(len(CLAIMS)) as pool:
-        list(pool.map(fill, CLAIMS))
+    with ThreadPoolExecutor(len(roles)) as pool:
+        list(pool.map(fill, roles))
     values_file = folder / "restore-values.json"
     values_file.write_text(json.dumps(values))
     try:
@@ -618,16 +667,72 @@ def restore(source, ns, folder):
     restored = identity(ns)
     seconds = round(time.monotonic() - started)
     talos.require(
-        hashlib.sha256(json.dumps(restored["identity"]).encode()).hexdigest()
-        == manifest["identity_sha256"]
-        and {k: restored[k] for k in ("sites", "devices", "admins")}
-        == manifest["counts"],
+        same_as(manifest, restored),
         "Restored identity or counts differ from the checkpoint",
     )
     print(
         f"PASS restored {manifest['started']} into {ns} in {seconds} s with matching identity and counts",
         flush=True,
     )
+
+
+def verify_archives(folder, manifest):
+    for role in archived(manifest):
+        talos.require(
+            sha256(folder / f"{role}.tar") == manifest["claims"][role]["sha256"],
+            f"Archive mismatch for {role}",
+        )
+
+
+def same_as(manifest, now):
+    return (
+        hashlib.sha256(json.dumps(now["identity"]).encode()).hexdigest()
+        == manifest["identity_sha256"]
+        and {k: now[k] for k in ("sites", "devices", "admins")} == manifest["counts"]
+    )
+
+
+# Empties a claim before its archive is written back. The root keeps the
+# setgid bit from the pod's fsGroup, and directories extracted under it would
+# inherit that bit. Clear it as on a new claim (GNU chmod keeps a directory's
+# setgid under a numeric mode); the archive's own "." entry restores the
+# root's owner and mode last.
+EMPTY = "find /state -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + && chmod g-s /state"
+
+
+def rewind(ns, folder):
+    """Write a checkpoint of this namespace back over its own claims.
+
+    Stops every role first, including Network 11's database. The caller
+    sets the chart values that match the checkpoint and starts the roles.
+    Claims the checkpoint does not hold are left untouched.
+    """
+    talos.target()
+    manifest = json.loads((folder / "manifest.json").read_text())
+    talos.require(manifest["namespace"] == ns, "Checkpoint is of another namespace")
+    roles = archived(manifest)
+    verify_archives(folder, manifest)
+    image, affinity = vendor(ns)
+    stop(ns)
+
+    def put(role):
+        def write(pod):
+            exec_in(ns, pod, "sh", "-c", EMPTY, stdout=subprocess.DEVNULL)
+            with open(folder / f"{role}.tar", "rb") as f:
+                exec_in(ns, pod, *TAR, "-xpf", "-", stdin=f, stdout=subprocess.DEVNULL)
+            with tempfile.TemporaryDirectory(dir=folder) as tmp:
+                again = Path(tmp) / "readback.tar"
+                talos.require(
+                    pull(ns, pod, again) == manifest["claims"][role]["listing"],
+                    f"Rewound {role} differs",
+                )
+
+        run_helper(ns, role, image, affinity, True, write)
+        print("rewound", role, flush=True)
+
+    with ThreadPoolExecutor(COPIES) as pool:
+        list(pool.map(put, roles))
+    return manifest
 
 
 def discard(ns):
@@ -677,10 +782,9 @@ def expected(folder):
     """Name to (bytes, sha256) for every file the manifest vouches for."""
     manifest = json.loads((folder / "manifest.json").read_text())
     files = {
-        f"{role}.tar": (entry["bytes"], entry["sha256"])
-        for role, entry in manifest["claims"].items()
+        f"{role}.tar": (manifest["claims"][role]["bytes"], manifest["claims"][role]["sha256"])
+        for role in archived(manifest)
     }
-    talos.require(set(files) == {f"{role}.tar" for role in CLAIMS}, "Incomplete manifest")
     path = folder / "manifest.json"
     files["manifest.json"] = (path.stat().st_size, sha256(path))
     return files

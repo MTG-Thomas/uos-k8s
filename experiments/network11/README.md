@@ -1,7 +1,8 @@
 # Network 11 on UniFi OS Server 6.0.24
 
-**Docker experiment and a rehearsal on a restored copy of the console, 2026-12-20.
-Not qualified for the live console.**
+**Docker experiment and rehearsals on restored copies of the console,
+2026-12-20 and 2026-12-21. [`tools/network11.py`](../../tools/network11.py)
+moves a console and rolls it back.**
 
 UniFi OS Server 6.0.24 bundles Network 10.6.109. Ubiquiti already publishes
 Network 11 for this platform. The public update API lists product `unifi`
@@ -74,8 +75,8 @@ renders byte-for-byte what 0.4.7 rendered with the live values. On, it:
 - reads the password from a new 64-hex `network` key in the credentials
   Secret, as a file. It reaches Java only through its environment.
 
-[rehearse.py](rehearse.py) drives it against a namespace created by
-`tools/checkpoint.py restore`: `baseline`, `prepare`, `upgrade` and `compare`.
+[`tools/network11.py`](../../tools/network11.py) (first `rehearse.py` here)
+drives it: `baseline`, `prepare`, `upgrade`, `compare` and `rollback`.
 
 Run on 2026-12-20 from checkpoint `20261220T194501Z`:
 
@@ -93,6 +94,45 @@ Run on 2026-12-20 from checkpoint `20261220T194501Z`:
 | MongoDB and relay stopped | Network replaced and ready in 163 s with no MongoDB connection |
 | Errors since the upgrade | Alarm Manager unreachable (also on live 10.6), no internet in the clone, Matter controller not running. No database errors. |
 
+## Second rehearsal, with a way back
+
+Chart 0.7.0 makes the move repeatable and reversible:
+
+- `tools/checkpoint.py` stops `netdb` with the other databases, copies its
+  claim as a seventh archive and restores it. Counts then come from
+  Network 11's tables, since MongoDB keeps the pre-migration copy.
+- `network11.py upgrade` requires a checkpoint of the same namespace from
+  the last six hours that still matches the console's identity and counts.
+- `network11.py rollback` writes that checkpoint back over every claim,
+  moves Network 11's cluster into `retired-<time>` on its own claim and
+  turns the mode off. Everything after the checkpoint is lost.
+- Network 10's launcher refuses to start once `db_migrator/version`
+  exists, so dropping the mode without a rollback cannot serve the stale
+  MongoDB copy. Network 11's launcher refuses an image that already
+  bundles a newer Network.
+
+Run on 2026-12-21 from the scheduled checkpoint `20261221T020759Z`, taken
+after Core and Identity moved to PostgreSQL 19:
+
+| Step | Result |
+| --- | --- |
+| Restore with chart 0.7.0, mode off | 341 s, identity and counts matched |
+| `prepare`, then a checkpoint of the copy | Password added, packages on the claim match their pins. 690 s offline from a workstation. |
+| `upgrade` | 289 s. Migration 98 of 98 steps, 186 entities. Core, Network, broker and PostgreSQL fingerprints unchanged. |
+| `compare` | Same merges and drops as the first rehearsal: admins 6 to 2, privileges 12 to 4, settings 40, sites 2, API key and privileges equal |
+| `talos_check.py --configured --namespace uos-restore` | 8 pods, 7 replicated claims, Network 11.1.61 with 89 configuration tables |
+| Checkpoint with Network 11 | 877 s offline from a workstation. netdb archive 79 MB, 1.0 GB in all |
+| Restore of that checkpoint into a second namespace | 605 s, identity and counts matched |
+| `rollback` | 533 s. Network 10.6.109, identity and counts equal to the checkpoint before the upgrade |
+| `upgrade` again | 139 s on a fresh Network 11 cluster, check passed |
+
+The first rollback attempt stopped with `Rewound db differs`, and the
+console stayed down until it was fixed. Emptying a claim keeps its root,
+which carries the setgid bit from the pods' `fsGroup`. Directories that tar
+extracts underneath inherit it, and GNU tar does not clear an inherited
+bit. GNU `chmod 0755` keeps it too, so the rewind now runs `chmod g-s` on
+the root before extracting. A restore into a new claim never saw this.
+
 ## How far PostgreSQL can go
 
 | Database | Highest working | Evidence |
@@ -109,10 +149,8 @@ The Core test used manual changes in the clone only: an extra policy pair and
 - Devices and adoption: the console has none adopted yet. Rehearse again
   after the first sacrificial device.
 - The authenticated UI, Network backups, Site Manager and the Alarm Manager.
-- A way back. The migration is one-way; the offline checkpoint is the
-  rollback.
-- `tools/checkpoint.py` copies six claims. It must also stop and copy
-  `netdb` before Network 11 goes live.
+- Retiring the MongoDB and relay pods. Network 11 no longer reads them,
+  but the chart still runs them.
 - Ubiquiti offers these builds to no console yet. A UniFi OS Server release
   that bundles Network 11 would replace the in-place install.
 - PostgreSQL traffic in the cluster is not encrypted, as for Core today.

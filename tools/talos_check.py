@@ -15,8 +15,12 @@ else:
 
 REPO = os.environ.get("UOS_IMAGE_REPOSITORY", "registry.example.org/uos-lab-server")
 ROLES = {name.removeprefix("split-") for name in check.SPLIT.workloads}
-# The chart's database.image: upstream PostgreSQL for Core and Identity in place
-# of the vendor's 14. Only db may run it, and only at this reviewed digest.
+# Network 11's own PostgreSQL, present only with chart mode network11.
+NETDB = "netdb"
+NETWORK11 = "11.1.61"
+# The chart's database.image and network11.postgresImage: upstream PostgreSQL
+# for Core and Identity in place of the vendor's 14, and for Network 11. Only
+# db and netdb may run it, and only at this reviewed digest.
 POSTGRES = os.environ.get(
     "UOS_POSTGRES_IMAGE",
     "docker.io/library/postgres@sha256:f8f9045d6c44914ba11f543c384de341695e210d2af440c6b82a409de20a80c6",
@@ -24,7 +28,7 @@ POSTGRES = os.environ.get(
 
 
 def execute(role, script):
-    talos.require(role in ROLES, "Unknown role")
+    talos.require(role in ROLES | {NETDB}, "Unknown role")
     try:
         return talos.kube(
             "-n",
@@ -47,7 +51,7 @@ def verify_pod(pod, workers):
     spec, status = pod["spec"], pod["status"]
     role = pod["metadata"]["labels"]["app.kubernetes.io/component"]
     require(
-        role in ROLES
+        role in ROLES | {NETDB}
         and pod["metadata"]["name"] == f"split-{role}-0"
         and not pod["metadata"].get("deletionTimestamp"),
         "Unexpected pod",
@@ -66,9 +70,9 @@ def verify_pod(pod, workers):
     )
     image = REPO + "@" + check.PIN["manifest"]
     main = spec["containers"][0]["image"]
-    upstream = role == "db" and main == POSTGRES
+    upstream = role in {"db", NETDB} and main == POSTGRES
     require(
-        (main == image or upstream)
+        (main == image and role != NETDB or upstream)
         and all(c["image"] == image for c in spec.get("initContainers", [])),
         "Unexpected image",
     )
@@ -112,14 +116,33 @@ def state():
     }
     pods = talos.get("pods", "-n", talos.NS)["items"]
     observed = dict(verify_pod(p, eligible) for p in pods)
+    roles = ROLES | ({NETDB} if NETDB in observed else set())
     talos.require(
-        len(pods) == 7
-        and set(observed) == ROLES
-        and len({s[1] for s in observed.values()}) == 7
+        len(pods) == len(roles)
+        and set(observed) == roles
+        and len({s[1] for s in observed.values()}) == len(roles)
         and len({s[0] for s in observed.values()}) >= 2,
-        "Expected seven pods over multiple workers",
+        "Expected seven pods, eight with Network 11, over multiple workers",
     )
     return observed
+
+
+def verify_network11(execute):
+    """Network 11 serves from its own database and no longer from MongoDB."""
+    version = execute(
+        "network",
+        "curl -fsS --max-time 3 http://127.0.0.1:8081/status | "
+        "jq -er '.meta | select(.db_connected) | .server_version'",
+    ).strip()
+    talos.require(version == NETWORK11, "Network 11 is not serving")
+    tables = execute(
+        NETDB,
+        "runuser -u postgres -- psql -XAtq -d unifi-network -c "
+        "\"select count(*) from information_schema.tables where table_schema = 'config'\"",
+    ).strip()
+    talos.require(tables.isdigit() and int(tables) > 0, "No Network 11 configuration")
+    execute("network", "test -s /data/unifi/data/db_migrator/version")
+    print(f"PASS Network {version} on its own PostgreSQL with {tables} configuration tables", flush=True)
 
 
 def main():
@@ -129,13 +152,20 @@ def main():
         action="store_true",
         help="Require completed owner setup instead of fresh installation state.",
     )
+    parser.add_argument(
+        "--namespace",
+        default=talos.NS,
+        help="Check a restored copy instead of the console.",
+    )
     args = parser.parse_args()
+    talos.NS = args.namespace
     talos.target()
     before = state()
     pvcs = talos.get("pvc", "-n", talos.NS)["items"]
+    claimed = set(talos.SIZES) | ({NETDB} if NETDB in before else set())
     talos.require(
         {p["metadata"]["name"] for p in pvcs}
-        == {f"state-split-{role}-0" for role in talos.SIZES},
+        == {f"state-split-{role}-0" for role in claimed},
         "Unexpected PVC set",
     )
     for pvc in pvcs:
@@ -143,17 +173,20 @@ def main():
         handle = talos.binding(meta["name"], meta["uid"])
         role = meta["name"].removeprefix("state-split-").removesuffix("-0")
         talos.verify_volume(handle, before[role][0])
-    for role in sorted(ROLES):
+    for role in sorted(before):
         execute(role, "! grep -x systemd /proc/[0-9]*/comm 2>/dev/null")
     check.verify_mongo(execute)
     check.verify_public_files(execute)
     check.verify_peers(execute)
     check.verify_rpc(execute)
     check.snapshot(execute, configured=args.configured)
+    if NETDB in before:
+        verify_network11(execute)
     talos.require(before == state(), "Pods changed during verification")
     mode = "configured" if args.configured else "fresh"
     print(
-        f"PASS seven pinned pods without systemd, six replicated claims and {mode} console APIs"
+        f"PASS {len(before)} pinned pods without systemd, {len(pvcs)} replicated claims "
+        f"and {mode} console APIs"
     )
     print(json.dumps({k: v[0] for k, v in before.items()}, sort_keys=True))
 

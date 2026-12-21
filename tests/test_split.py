@@ -572,3 +572,91 @@ class DatabaseToolsTest(unittest.TestCase):
         self.assertNotIn("@COUNTS@", script)
         self.assertIn("mv /pg/migrate/counts.partial /pg/migrate/counts", script)
         self.assertLess(script.index("pg_dump"), script.index("counts.partial\nmv"))
+
+
+class Network11ToolsTest(unittest.TestCase):
+    """Network 11 adds a database to checkpoints and a one-way guard."""
+
+    def test_network10_refuses_migrated_data_before_java(self):
+        script = (LAB / "network/network.sh").read_text(encoding="utf-8")
+        guard = script.index('if [[ -s "$UNIFI_DATA_DIR/db_migrator/version" ]]; then')
+        self.assertLess(guard, script.index("system.properties"))
+        self.assertLess(guard, script.index("exec setpriv"))
+
+    def test_network11_never_downgrades_a_newer_image(self):
+        script = (LAB / "network11/network.sh").read_text(encoding="utf-8")
+        self.assertLess(
+            script.index('dpkg --compare-versions "$have" gt "$want"'),
+            script.index("dpkg -i"),
+        )
+
+    def test_checkpoint_stops_netdb_with_the_databases(self):
+        from tools import checkpoint
+
+        with patch.object(checkpoint, "network11", lambda ns: False):
+            self.assertEqual(checkpoint.order("ns"), checkpoint.STOP)
+            self.assertEqual(checkpoint.claims("ns"), checkpoint.CLAIMS)
+        with patch.object(checkpoint, "network11", lambda ns: True):
+            groups = checkpoint.order("ns")
+            self.assertEqual(groups[:-1], checkpoint.STOP[:-1])
+            self.assertEqual(groups[-1], ("db", "mongo", "netdb"))
+            self.assertEqual(checkpoint.claims("ns")[-1], "netdb")
+
+    def test_manifest_may_hold_netdb_only(self):
+        from tools import checkpoint
+
+        entry = {"bytes": 1, "sha256": "0" * 64}
+        six = {role: entry for role in checkpoint.CLAIMS}
+        self.assertEqual(checkpoint.archived({"claims": six}), checkpoint.CLAIMS)
+        self.assertEqual(
+            checkpoint.archived({"claims": {**six, "netdb": entry}})[-1], "netdb"
+        )
+        for claims in ({**six, "other": entry}, {k: v for k, v in six.items() if k != "db"}):
+            with self.assertRaises(RuntimeError):
+                checkpoint.archived({"claims": claims})
+
+    def test_rewind_resets_the_inherited_setgid_root(self):
+        from tools import checkpoint
+
+        # Directories extracted under a setgid root inherit the bit, which the
+        # archive does not record (seen on the db claim, 2026-12-21).
+        empty, reset = checkpoint.EMPTY.split(" && ")
+        self.assertIn("-mindepth 1", empty)
+        self.assertEqual(reset, "chmod g-s /state")
+
+    def test_netdb_runs_only_the_reviewed_postgres(self):
+        from tools import talos_check
+
+        def pod(image):
+            return {
+                "metadata": {"name": "split-netdb-0", "uid": "u", "labels": {COMPONENT: "netdb"}},
+                "spec": {
+                    "nodeName": "w", "automountServiceAccountToken": False,
+                    "containers": [{"name": "netdb", "image": image}],
+                    "volumes": [{"persistentVolumeClaim": {"claimName": "state-split-netdb-0"}}],
+                },
+                "status": {"podIP": "10.0.0.2", "containerStatuses": [
+                    {"ready": True, "imageID": image, "containerID": "c"}]},
+            }
+
+        self.assertEqual(talos_check.verify_pod(pod(talos_check.POSTGRES), {"w"})[0], "netdb")
+        vendor = talos_check.REPO + "@" + talos_check.check.PIN["manifest"]
+        for image in (vendor, PG):
+            with self.assertRaises(RuntimeError):
+                talos_check.verify_pod(pod(image), {"w"})
+
+    def test_tool_pins_the_launcher_version_and_packages(self):
+        from tools import network11, talos_check
+
+        launcher = (LAB / "network11/network.sh").read_text(encoding="utf-8")
+        self.assertIn("want=" + talos_check.NETWORK11 + "-", launcher)
+        for name, digest in network11.PACKAGES.items():
+            self.assertIn(f"{digest}  {name}", launcher)
+
+    def test_netdb_claim_size_matches_the_chart(self):
+        from tools import talos
+
+        template = (LAB / "templates/network11.yaml").read_text(encoding="utf-8")
+        self.assertIn(f'storage.netdb | default "{talos.NETDB_SIZE}"', template)
+        values = yaml.safe_load((LAB / "values.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(values["storage"]["netdb"], talos.NETDB_SIZE)

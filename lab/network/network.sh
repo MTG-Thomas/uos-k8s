@@ -10,6 +10,13 @@ set +a
 install -d -o unifi -g unifi -m 0750 /run/unifi /var/lib/unifi \
     "$UNIFI_DATA_DIR" "$UNIFI_RUN_DIR" "$UNIFI_LOG_DIR" /var/opt/unifi/tmp
 
+# Network 11 stamps this file once it has copied the data into PostgreSQL.
+# Network 10 would start on the stale pre-migration MongoDB instead.
+if [[ -s "$UNIFI_DATA_DIR/db_migrator/version" ]]; then
+    echo "Network 11 has moved this console's data to PostgreSQL. Keep network11.enabled, or run tools/network11.py rollback." >&2
+    exit 1
+fi
+
 # Network uses the loopback end of a mutually authenticated Mongo connection.
 props="$UNIFI_DATA_DIR/system.properties"
 if [[ ! -e "$props" && ! -L "$props" ]]; then

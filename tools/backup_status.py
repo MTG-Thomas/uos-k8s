@@ -1,4 +1,4 @@
-"""Read-only Longhorn backup evidence for the six claims of the Talos UOS lab."""
+"""Read-only Longhorn backup evidence for the claims of the Talos UOS lab: six, seven with Network 11."""
 
 import json
 import subprocess
@@ -19,9 +19,11 @@ def collect(get=talos.get):
     )
     claims = get("pvc", "-n", talos.NS)["items"]
     expected = {f"state-split-{role}-0" for role in talos.SIZES}
+    names = {claim["metadata"]["name"] for claim in claims}
+    # Network 11 adds its own database claim.
     talos.require(
-        len(claims) == len(expected)
-        and {claim["metadata"]["name"] for claim in claims} == expected,
+        len(claims) == len(names)
+        and names in (expected, expected | {"state-split-netdb-0"}),
         "Unexpected UOS claim set",
     )
     targets = {

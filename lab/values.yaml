@@ -40,10 +40,12 @@ resources:
 # experiments/identity-pg). The 14 cluster stays in place for rollback.
 database:
   image: ""
-# Opt-in Network 11 rehearsal on a split layout. Off by default. Network
-# installs the hash-pinned packages from its claim at start and keeps its data
-# in a separate PostgreSQL pod on the upstream image. The credentials Secret
-# needs a 64-hex `network` key. Rehearse only on a restored copy.
+# Opt-in Network 11 on a split layout. Off by default. Network installs the
+# hash-pinned packages from its claim at start and keeps its data in a
+# separate PostgreSQL pod on the upstream image. The credentials Secret needs
+# a 64-hex `network` key. Move with tools/network11.py after a checkpoint and
+# a rehearsal on a restored copy: the migration is one-way, and once it has
+# run, Network 10 refuses to start on the stale MongoDB copy.
 network11:
   enabled: false
   # Upstream PostgreSQL by digest, for example docker.io/library/postgres@sha256:...

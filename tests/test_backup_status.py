@@ -51,3 +51,10 @@ class BackupStatusTest(unittest.TestCase):
         self.roles.pop()
         with self.assertRaisesRegex(RuntimeError, "claim set"):
             backup_status.collect(self.get)
+
+    def test_network11_database_claim_is_optional(self):
+        self.roles.append("netdb")
+        self.assertEqual(len(backup_status.collect(self.get)), 7)
+        self.roles.append("other")
+        with self.assertRaisesRegex(RuntimeError, "claim set"):
+            backup_status.collect(self.get)
