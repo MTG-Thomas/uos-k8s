@@ -126,6 +126,7 @@ fetches it in 8 MiB reads, so one dropped stream costs one read.
 | --- | --- | --- |
 | 2026-12-20 19:07 | Job pod across the WAN, service address | Identity copy failed after three dropped streams; 13 minutes offline |
 | 2026-12-20 19:45 | Job pod and API server on the console's side | `20261220T194501Z`, 341 s offline, uploaded and downloaded with matching hashes |
+| 2026-12-21 06:12 | Same, first run with Network 11 | `20261221T061234Z`, 540 s offline, seven claims including `netdb`, about 1 GB |
 
 ## Proposed first checkpoint
 
@@ -293,3 +294,42 @@ a tool version that takes its helper image from Core. Its first run,
 `20261221T020759Z`, was 274 s offline and uploaded a 186 MB db archive,
 which holds both clusters. `/pg/main` (14.25) stays on the db claim for
 `--rollback`.
+
+## Network 11
+
+Chart 0.7.0's `network11.enabled` moves Network from 10.6.109 on MongoDB
+3.6 to 11.1.61 on its own PostgreSQL 19 pod, `netdb`
+([experiment](../experiments/network11/README.md)).
+[`tools/network11.py`](../tools/network11.py) moves a console:
+
+1. `prepare` adds a 64-hex `network` key to `uos-auth`, generated and sent
+   on stdin, and copies the two hash-pinned packages onto the Network claim.
+2. Take a checkpoint. `upgrade` requires one of the same namespace from the
+   last six hours whose identity and counts still match, the release on this
+   chart version, and Network 10.
+3. `upgrade` turns the mode on with `helm upgrade --reuse-values`. Network
+   installs the packages, copies MongoDB into PostgreSQL once and stamps
+   `db_migrator/version`. The tool requires Core, Network, broker and
+   PostgreSQL fingerprints to be unchanged and Network 11 to serve.
+
+The migration is one-way. `rollback` writes the checkpoint back over every
+claim, moves Network 11's cluster into `retired-<time>` on its claim and
+turns the mode off. Every change after the checkpoint is lost. Network
+10's launcher refuses migrated data, so dropping the mode by hand stops
+Network instead of serving the stale MongoDB copy.
+
+The [second rehearsal](../experiments/network11/README.md#second-rehearsal-with-a-way-back)
+covered the upgrade, a checkpoint and restore with `netdb`, the rollback
+and a second upgrade.
+
+**Live on 2026-12-21.** The chart went to 0.7.0 with the mode off (revision
+15, only Network restarted). `prepare` ran, then checkpoint
+`20261221T055259Z` (549 s offline) was uploaded as the way back.
+`upgrade` took 240 s: 98 of 98 migration steps, 188 entities, all four
+fingerprints unchanged (revision 16). The data compared as in the
+rehearsal: 2 sites, 40 settings, API key and privileges equal; 6 admin
+rows merged into 2 and 12 privileges into 4; alerts and history not
+carried. `talos_check.py --configured` passed with 8 pods and 7 claims,
+and `site_manager_check.py` passed. Infra pins the scheduled checkpoint to
+a tool that copies `netdb`; its first run, `20261221T061234Z`, was 540 s
+offline.

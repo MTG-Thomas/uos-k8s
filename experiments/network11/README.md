@@ -133,6 +133,11 @@ extracts underneath inherit it, and GNU tar does not clear an inherited
 bit. GNU `chmod 0755` keeps it too, so the rewind now runs `chmod g-s` on
 the root before extracting. A restore into a new claim never saw this.
 
+**Live on 2026-12-21.** The same steps on `uos-lab` after checkpoint
+`20261221T055259Z`: 240 s, 98 of 98 steps, 188 entities, identity
+unchanged, the same merges and drops. See
+[the record](../../docs/recovery.md#network-11).
+
 ## How far PostgreSQL can go
 
 | Database | Highest working | Evidence |
