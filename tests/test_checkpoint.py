@@ -241,3 +241,115 @@ class InClusterReleaseTest(unittest.TestCase):
         }
         with self.assertRaises(RuntimeError):
             self.run_with(meta)
+
+
+class OnlineTest(unittest.TestCase):
+    ROLES = (*checkpoint.FILES, *checkpoint.DATABASES)
+
+    def manifest(self, **extra):
+        return {
+            "kind": "online", "namespace": "n", "claims": {r: {} for r in self.ROLES},
+            "counts": {"sites": 1, "devices": 2, "admins": 3},
+            "counts_after": {"sites": 1, "devices": 3, "admins": 3}, **extra,
+        }
+
+    def test_covers_every_claim_but_the_unread_one(self):
+        self.assertEqual(
+            {*self.ROLES, checkpoint.OMITTED}, {*checkpoint.CLAIMS, checkpoint.NETDB}
+        )
+        self.assertEqual(set(checkpoint.archived(self.manifest())), set(self.ROLES))
+        short = self.manifest()
+        del short["claims"]["netdb"]
+        with self.assertRaisesRegex(RuntimeError, "Unexpected claims"):
+            checkpoint.archived(short)
+
+    def test_an_offline_manifest_still_needs_mongo(self):
+        manifest = self.manifest()
+        del manifest["kind"]
+        with self.assertRaisesRegex(RuntimeError, "Unexpected claims"):
+            checkpoint.archived(manifest)
+
+    def test_a_rewind_refuses_a_partial_copy(self):
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as tmp, patch.object(checkpoint.talos, "target"), patch.object(
+            checkpoint, "stop", side_effect=AssertionError
+        ):
+            (Path(tmp) / "manifest.json").write_text(checkpoint.json.dumps(self.manifest()))
+            with self.assertRaisesRegex(RuntimeError, "offline checkpoint"):
+                checkpoint.rewind("n", Path(tmp))
+
+    def test_a_device_adopted_during_the_copy_is_accepted_either_way(self):
+        digest = checkpoint.hashlib.sha256(checkpoint.json.dumps(["a"]).encode()).hexdigest()
+        manifest = self.manifest(identity_sha256=digest)
+        for devices, ok in ((2, True), (3, True), (4, False)):
+            now = {"identity": ["a"], "sites": 1, "devices": devices, "admins": 3}
+            self.assertIs(checkpoint.same_as(manifest, now), ok)
+
+    def test_joined_parts_list_like_one_archive(self):
+        with TemporaryDirectory() as tmp:
+            a, b, whole, out = (Path(tmp) / n for n in ("a", "b", "whole", "out"))
+            left = [("identity", None, 0o755, 1), ("identity/x" * 20, b"x" * 700, 0o600, 1.5)]
+            right = [("directory", None, 0o755, 2), ("directory/y", b"y", 0o600, 2.5)]
+            write(a, left)
+            write(b, right)
+            write(whole, left + right)
+            checkpoint.join([a, b], out)
+            self.assertEqual(checkpoint.listing(out), checkpoint.listing(whole))
+            self.assertFalse(a.exists() or b.exists())
+
+    def test_the_new_volume_s_own_entries_are_ignored(self):
+        own = [("./lost+found", None, 0o700, 9)]
+        with TemporaryDirectory() as tmp:
+            live, back = Path(tmp) / "live", Path(tmp) / "back"
+            write(live, [("pg", None, 0o700, 1), ("pg/PG_VERSION", b"19\n", 0o600, 3.125)])
+            write(back, [*ENTRIES[:2], ("./pg/PG_VERSION", b"19\n", 0o600, 3.125), *own])
+            skip = checkpoint.ROOT_ENTRIES
+            self.assertEqual(checkpoint.listing(live, skip), checkpoint.listing(back, skip))
+
+    def test_a_restart_or_change_during_the_copy_discards_it(self):
+        from unittest.mock import patch
+
+        def fake_exec(ns, pod, *cmd, container=None, **kw):
+            calls.append((pod, container, cmd[-1]))
+            return checkpoint.subprocess.CompletedProcess(cmd, 0, b"10\n" + b"a" * 64 + b"  x\n")
+
+        def fake_fetch(ns, pod, source, size, digest, path, attempts=5, **where):
+            write(path, [(f"{where['container']}/f", b"1", 0o600, 1)])
+
+        same = {"identity": ["a"], "sites": 1, "devices": 2, "admins": 3}
+        for states, error in ((["one", "one"], None), (["one", "two"], "changed during the copy")):
+            calls, states = [], iter(states)
+            with TemporaryDirectory() as tmp, patch.object(checkpoint.talos, "target"), patch.multiple(
+                checkpoint, network11=lambda ns: True, vendor=lambda ns: ("i", {}),
+                running=lambda ns: next(states), identity=lambda ns: same, release=lambda ns: {},
+                exec_in=fake_exec, fetch=fake_fetch,
+                stop=lambda ns: self.fail("stopped"), scale=lambda *a: self.fail("scaled"),
+            ), patch("builtins.print"):
+                out = Path(tmp) / "c"
+                if error:
+                    with self.assertRaisesRegex(RuntimeError, error):
+                        checkpoint.take_online("n", out)
+                    self.assertFalse((out / "manifest.json").exists())
+                else:
+                    checkpoint.take_online("n", out)
+                    manifest = checkpoint.json.loads((out / "manifest.json").read_text())
+                    self.assertEqual(set(checkpoint.archived(manifest)), set(self.ROLES))
+                    checkpoint.verify_archives(out, manifest)
+            scripts = [c for c in calls if "uos-online-" in c[2] and not c[2].startswith("rm ")]
+            # Both databases first, then the files that may refer to each other.
+            self.assertEqual({c[0] for c in scripts[:2]}, {"split-db-0", "split-netdb-0"})
+            self.assertTrue(all(c[2].startswith("rm ") for c in calls[-6:]))
+
+    def test_an_empty_mongo_is_fine_only_with_network_11(self):
+        from direct import snapshot
+
+        def execute(role, script):
+            return {"tunnel": "0", "db": "25\n49\n6\nid"}.get(role, role)
+
+        from unittest.mock import patch
+
+        with patch("builtins.print"):
+            self.assertEqual(snapshot(execute, legacy=False)[3], "id")
+            with self.assertRaisesRegex(RuntimeError, "Missing database content"):
+                snapshot(execute)

@@ -86,6 +86,47 @@ The archives hold database passwords, private keys and the console
 identity. They are kept on the operator workstation in a folder limited to
 the operator and SYSTEM.
 
+## Online checkpoints
+
+```powershell
+python -B tools/checkpoint.py online --out C:\Users\<you>\.uos-checkpoints\<UTC id>
+```
+
+`online` copies a running console. It needs Network 11, which moved the last
+live data out of MongoDB. `upload`, `download` and `restore` take the result
+like any other checkpoint.
+
+1. `pg_basebackup` copies both database clusters at the same time, inside
+   their own pods, and `pg_verifybackup` checks each copy. A copy carries the
+   write-ahead log it needs, so PostgreSQL recovers it to one moment.
+2. Core's, Identity's, the directory's and Network's files follow, and the
+   broker's cookie and certificates. Files come second so that anything a
+   database row refers to is already there. A file that changes while it is
+   read is read again.
+3. The archives are fetched and hashed as in an offline checkpoint. The tool
+   fails if any role was edited, replaced or restarted meanwhile.
+
+The tool only reads the console and uses scratch space in each container,
+which it removes. It mounts no volume and creates no pod.
+
+Left out, and listed in the manifest: logs, temporary files, broker queues
+(the restored broker starts empty), MongoDB, and the vendor PostgreSQL 14
+cluster. So `network11.py rollback` and `postgres_upgrade.py --rollback` need
+an offline checkpoint, and `rewind` refuses an online one.
+
+The two clusters stop seconds apart, not at the same instant. Core and
+Identity share one, and Network has the other. A change that touches both in
+those seconds can be half captured. Keep an occasional offline checkpoint,
+and take one before every upgrade.
+
+| Online run on 2026-12-22 | Result |
+| --- | --- |
+| Capture | Databases 43 s, everything 51 s. 398 MB in six archives. No pod restarted. |
+| Restore into `uos-restore` | Identity and site, device and admin counts match. Every console check passes. |
+| Contents against the running console 15 minutes later | 216 tables. 210 have identical rows. The other six hold tasks, heartbeats and statistics that both consoles keep writing. Core's files are identical except its daily pressure statistics. |
+
+That console had no devices yet. Repeat the drill once it manages some.
+
 ## Off-site copies
 
 Storage account `stexampleuosbackup` in `rg-example`

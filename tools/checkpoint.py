@@ -1,10 +1,15 @@
-"""Take a consistent offline checkpoint of the split console, or restore one.
+"""Take a checkpoint of the split console, offline or online, or restore one.
 
 checkpoint: stop the seven roles in dependency order, copy each of the six
 claims as a numeric-owner tar archive to a local directory, then start the
 roles again and compare console identities. With Network 11 its own database
 is an eighth role and a seventh claim. The archives hold database passwords,
 private keys and console identity. Keep them out of Git.
+
+online: copy a running console without stopping it. Needs Network 11 on its own
+PostgreSQL. pg_basebackup copies both database clusters at the same time, then
+the other roles' files follow. Logs, broker queues and the stale MongoDB and
+vendor PostgreSQL copies are left out, so it cannot be used for a rewind.
 
 upload and download: keep an off-site copy in Azure Blob Storage with the
 operator's own Entra login. Each file becomes one blob tagged with its SHA-256,
@@ -50,8 +55,30 @@ NETDB = "netdb"
 # Stop consumers before what they depend on. Start in reverse.
 STOP = (("network",), ("core", "identity"), ("tunnel",), ("rabbit",), ("db", "mongo"))
 SECRETS = ("uos-auth", "uos-pull")
+COUNTED = ("sites", "devices", "admins")
 COPIES = 2
 CHART = talos.ROOT / "lab"
+# What an online checkpoint copies: role -> (container, mount, path in the
+# claim, content to leave out). Every role recreates what is left out.
+FILES = {
+    "core": (
+        ("core", "/data", "core", ("unifi-core/logs",)),
+        ("core", "/persistent", "persistent", ()),
+        ("core", "/srv", "srv", ()),
+    ),
+    "identity": (
+        ("identity", "/data", "identity", ("ulp-go/log", "ulp-go/tmp")),
+        ("directory", "/data/unifi-directory", "directory", ("log", "tmp")),
+    ),
+    "network": (("network", "/data", "network", ("unifi/logs", "unifi/run")),),
+    # A new broker database on the retained cookie and certificates.
+    "rabbit": (("rabbit", "/var/lib/rabbitmq", "rabbit", ("mnesia",)),),
+}
+DATABASES = ("db", NETDB)
+# Not read since Network 11 migrated. The offline checkpoint keeps it.
+OMITTED = "mongo"
+# Entries of a claim's filesystem, not of the console. Not in an online copy.
+ROOT_ENTRIES = (".", "lost+found")
 # Off-site copies. Override both for another subscription.
 ACCOUNT = os.environ.get("UOS_BACKUP_ACCOUNT", "stexampleuosbackup")
 CONTAINER = os.environ.get("UOS_BACKUP_CONTAINER", "uos-checkpoints")
@@ -111,8 +138,17 @@ def order(ns):
     return STOP[:-1] + (STOP[-1] + (NETDB,),)
 
 
+def online(manifest):
+    return manifest.get("kind") == "online"
+
+
 def archived(manifest):
     roles = tuple(manifest["claims"])
+    if online(manifest):
+        talos.require(
+            set(roles) == {*FILES, *DATABASES}, "Unexpected claims in online manifest"
+        )
+        return roles
     talos.require(
         set(CLAIMS) <= set(roles) <= set(CLAIMS) | {NETDB}, "Unexpected claims in manifest"
     )
@@ -251,9 +287,10 @@ def run_helper(ns, role, image, affinity, write, action):
         )
 
 
-def exec_in(ns, pod, *cmd, stdin=None, stdout=subprocess.PIPE, timeout=900):
+def exec_in(ns, pod, *cmd, stdin=None, stdout=subprocess.PIPE, timeout=900, container=None):
+    flags = [*(["-i"] if stdin else []), *(["-c", container] if container else [])]
     return subprocess.run(
-        [*talos.K, "-n", ns, "exec", *(["-i"] if stdin else []), pod, "--", *cmd],
+        [*talos.K, "-n", ns, "exec", *flags, pod, "--", *cmd],
         stdin=stdin,
         stdout=stdout,
         check=True,
@@ -261,7 +298,7 @@ def exec_in(ns, pod, *cmd, stdin=None, stdout=subprocess.PIPE, timeout=900):
     )
 
 
-def listing(path):
+def listing(path, skip=()):
     """Digest of every archived entry: name, type, mode, owner, file mtime, link and content.
 
     Directory mtimes are left out. They change whenever an entry is added.
@@ -269,6 +306,9 @@ def listing(path):
     entries = []
     with tarfile.open(path, "r:") as archive:
         for m in archive:
+            name = m.name.removeprefix("./").rstrip("/")
+            if name in skip:
+                continue
             content = ""
             if m.isfile():
                 digest = hashlib.sha256()
@@ -276,7 +316,6 @@ def listing(path):
                     for block in iter(lambda: f.read(1 << 20), b""):
                         digest.update(block)
                 content = digest.hexdigest()
-            name = m.name.removeprefix("./").rstrip("/")
             entries.append(
                 json.dumps(
                     [
@@ -332,29 +371,40 @@ def spool(ns, pod, attempts):
     )
 
     def run():
-        out = exec_in(ns, pod, "sh", "-c", script, timeout=900).stdout.decode().split()
-        if len(out) < 2 or not out[0].isdigit() or len(out[1]) != 64:
-            raise ValueError(f"unexpected spool output {out!r}")
-        return int(out[0]), out[1]
+        return measured(exec_in(ns, pod, "sh", "-c", script, timeout=900).stdout)
 
     return retry(pod, "archive", attempts, run)
 
 
-def pull(ns, pod, path, attempts=5):
-    """Copy a claim through the helper's spool and return its listing.
+def measured(output):
+    """Size and SHA-256 from the end of a spool script's output."""
+    out = output.decode().split()[-3:]
+    if len(out) < 3 or not out[0].isdigit() or len(out[1]) != 64:
+        raise ValueError(f"unexpected spool output {out!r}")
+    return int(out[0]), out[1]
+
+
+def pull(ns, pod, path, attempts=5, skip=()):
+    """Copy a claim through the helper's spool and return its listing."""
+    size, digest = spool(ns, pod, attempts)
+    fetch(ns, pod, SPOOL, size, digest, path, attempts)
+    return listing(path, skip)
+
+
+def fetch(ns, pod, source, size, digest, path, attempts=5, **where):
+    """Copy a spooled archive out of a pod.
 
     Each read is checked for length, and the whole copy must match the
-    spooled archive's size and SHA-256 before its listing is trusted.
+    spooled archive's size and SHA-256.
     """
-    size, digest = spool(ns, pod, attempts)
     with open(path, "wb") as f:
         for offset in range(0, size, CHUNK):
             want = min(CHUNK, size - offset)
 
             def read():
                 data = exec_in(
-                    ns, pod, "dd", f"if={SPOOL}", f"bs={CHUNK}", f"skip={offset // CHUNK}",
-                    "count=1", "iflag=fullblock", "status=none", timeout=120,
+                    ns, pod, "dd", f"if={source}", f"bs={CHUNK}", f"skip={offset // CHUNK}",
+                    "count=1", "iflag=fullblock", "status=none", timeout=120, **where,
                 ).stdout
                 if len(data) != want:
                     raise ValueError(f"read {len(data)} of {want} bytes at {offset}")
@@ -363,7 +413,6 @@ def pull(ns, pod, path, attempts=5):
             f.write(retry(pod, f"bytes {offset}", attempts, read))
     if path.stat().st_size != size or sha256(path) != digest:
         raise RuntimeError(f"Copy from {pod} does not match its archive")
-    return listing(path)
 
 
 def sha256(path):
@@ -411,7 +460,8 @@ def counts(ns):
             'mongo 127.0.0.1:27117/ace --quiet --eval \'print(db.site.count() + " " + db.device.count() + " " + db.admin.count())\'',
         ).split()
     talos.require(len(out) == 3 and all(x.isdigit() for x in out), "Unexpected counts")
-    return dict(zip(("sites", "devices", "admins"), map(int, out)))
+    talos.require(int(out[0]) > 0, "Network has no site")
+    return dict(zip(COUNTED, map(int, out)))
 
 
 def identity(ns, configured=True, attempts=6):
@@ -421,7 +471,9 @@ def identity(ns, configured=True, attempts=6):
     """
     for attempt in range(attempts):
         try:
-            core, network, broker, pg = snapshot(executor(ns), configured=configured)
+            core, network, broker, pg = snapshot(
+                executor(ns), configured=configured, legacy=not network11(ns)
+            )
             return {"identity": [core, network, broker, pg], **counts(ns)}
         except subprocess.SubprocessError:
             if attempt == attempts - 1:
@@ -520,7 +572,7 @@ def checkpoint(ns, out):
         finished=now().isoformat(),
         offline_seconds=round(time.monotonic() - t0),
         copy_seconds=round(copied - stopped),
-        counts={k: before[k] for k in ("sites", "devices", "admins")},
+        counts={k: before[k] for k in COUNTED},
         identity_sha256=hashlib.sha256(
             json.dumps(before["identity"]).encode()
         ).hexdigest(),
@@ -533,6 +585,186 @@ def checkpoint(ns, out):
     print(
         "PASS checkpoint", out, "offline", manifest["offline_seconds"], "s", flush=True
     )
+
+
+# Scratch space in each live container, removed when the checkpoint ends.
+LIVE = "/tmp/uos-online-"
+
+
+def renamed(prefix):
+    """Tar options that store "." as this path of the claim."""
+    return [*TAR[3:], "--one-file-system", f"--transform=s,^\\.,{prefix},S"]
+
+
+# GNU tar exits 1 when a file changed while it was read. Try again, and fail
+# if it never holds still.
+STEADY = """
+steady() {
+    for try in 1 2 3; do
+        cp "$stage/out" "$stage/part"
+        rc=0; tar -rf "$stage/part" "$@" || rc=$?
+        if [ "$rc" = 0 ]; then mv "$stage/part" "$stage/out"; return 0; fi
+        [ "$rc" = 1 ] || return "$rc"
+        sleep 2
+    done
+    echo "Files kept changing" >&2; return 1
+}
+"""
+
+
+def files_script(stage, sources):
+    """Archive a live container's files, named as in its claim."""
+    lines = [f"set -eu; umask 077; stage={stage}; mkdir $stage; tar -cf $stage/out -T /dev/null", STEADY]
+    for _, mount, prefix, leave in sources:
+        # Keep the directories themselves, with their owners and modes.
+        excludes = [f"--exclude=./{path}/*" for path in leave]
+        lines.append(
+            "steady "
+            + shlex.join([*renamed(prefix), "--anchored", "--wildcards", *excludes, "-C", mount, "."])
+        )
+    lines.append('wc -c < "$stage/out"; sha256sum "$stage/out"')
+    return "\n".join(lines)
+
+
+def database_script(stage):
+    """Copy a running PostgreSQL cluster, verify it, and archive it as its claim."""
+    return "\n".join(
+        (
+            f"set -eu; stage={stage}; bin=/usr/lib/postgresql/$PG_MAJOR/bin",
+            "test -d /pg/$PG_MAJOR; mkdir -m 0711 $stage",
+            "install -d -m 0700 -o postgres -g postgres $stage/base; cd $stage",
+            "runuser -u postgres -- $bin/pg_basebackup -h /run/postgresql -w -c fast -X stream"
+            " -l uos-online -D $stage/base/$PG_MAJOR >&2",
+            "runuser -u postgres -- $bin/pg_verifybackup -q $stage/base/$PG_MAJOR >&2",
+            "umask 077",
+            "tar -cf out " + shlex.join([*renamed("postgres"), "--no-recursion", "-C", "/pg", "."]),
+            "marks=$(cd /pg && ls -d ./initialized ./$PG_MAJOR.initialized 2>/dev/null || true); test -n \"$marks\"",
+            "tar -rf out " + shlex.join([*renamed("postgres"), "-C", "/pg"]) + " $marks",
+            "tar -rf out " + shlex.join(renamed("postgres")) + " -C $stage/base ./$PG_MAJOR",
+            "rm -rf $stage/base; wc -c < $stage/out; sha256sum $stage/out",
+        )
+    )
+
+
+def join(parts, path):
+    """Concatenate tar archives into one."""
+    with open(path, "wb") as out:
+        for part in parts:
+            with tarfile.open(part, "r:") as archive:
+                archive.getmembers()
+                end = archive.offset
+            with open(part, "rb") as f:
+                while end:
+                    block = f.read(min(end, 1 << 20))
+                    talos.require(block, "Archive ended early")
+                    out.write(block)
+                    end -= len(block)
+            part.unlink()
+        out.write(b"\0" * 1024)
+
+
+def running(ns):
+    """Changes when a role is edited, replaced or restarted."""
+    pods = {}
+    for role in (r for group in order(ns) for r in group):
+        pod = talos.get("pod", "-n", ns, f"{RELEASE}-{role}-0")
+        pods[role] = (
+            pod["metadata"]["uid"],
+            sorted((c["name"], c["restartCount"], c["ready"]) for c in pod["status"]["containerStatuses"]),
+        )
+        talos.require(all(c[2] for c in pods[role][1]), f"{role} is not ready")
+    return pods, generations(ns)
+
+
+def take_online(ns, out):
+    talos.target()
+    talos.require(network11(ns), "An online checkpoint needs Network 11 on its own PostgreSQL")
+    image, _ = vendor(ns)
+    held = running(ns)
+    before = identity(ns)
+    out.mkdir(parents=True, exist_ok=False)
+    started, t0 = now(), time.monotonic()
+    # One entry per container that is copied from.
+    jobs = [(role, role, None) for role in DATABASES]
+    for role, sources in FILES.items():
+        for container in dict.fromkeys(s[0] for s in sources):
+            jobs.append((role, container, [s for s in sources if s[0] == container]))
+
+    def clean(job):
+        role, container, _ = job
+        exec_in(ns, f"{RELEASE}-{role}-0", "sh", "-c", f"rm -rf {LIVE}*", container=container, timeout=60)
+
+    def capture(job):
+        role, container, sources = job
+        pod, tries = f"{RELEASE}-{role}-0", iter(range(1, 100))
+
+        def run():
+            # A dropped stream can leave the last attempt running, so each
+            # attempt has its own directory.
+            stage = f"{LIVE}{next(tries)}"
+            script = files_script(stage, sources) if sources else database_script(stage)
+            result = exec_in(ns, pod, "sh", "-c", script, container=container, timeout=600)
+            return (f"{stage}/out", *measured(result.stdout))
+
+        return retry(pod, f"{container} archive", 3, run)
+
+    def collect(item):
+        (role, container, _), (source, size, digest) = item
+        path = out / f"{role}.{container}.part"
+        fetch(ns, f"{RELEASE}-{role}-0", source, size, digest, path, container=container)
+        return path
+
+    try:
+        with ThreadPoolExecutor(COPIES) as pool:
+            list(pool.map(clean, jobs))
+            # Databases together and first: files they refer to come after.
+            spooled = list(pool.map(capture, jobs[: len(DATABASES)]))
+            databases = time.monotonic() - t0
+            spooled += pool.map(capture, jobs[len(DATABASES):])
+            captured = time.monotonic() - t0
+            print("captured in", round(captured), "s, databases in", round(databases), "s", flush=True)
+            parts = list(pool.map(collect, zip(jobs, spooled)))
+    finally:
+        with ThreadPoolExecutor(COPIES) as pool:
+            list(pool.map(clean, jobs))
+    claimed = {}
+    for role in dict.fromkeys(job[0] for job in jobs):
+        path = out / f"{role}.tar"
+        join([p for p, job in zip(parts, jobs) if job[0] == role], path)
+        claimed[role] = {
+            "listing": listing(path, ROOT_ENTRIES),
+            "bytes": path.stat().st_size,
+            "sha256": sha256(path),
+        }
+        print("copied", role, claimed[role]["bytes"], "bytes", flush=True)
+    after = identity(ns)
+    talos.require(running(ns) == held, "A role changed during the copy. Discard this checkpoint.")
+    talos.require(before["identity"] == after["identity"], "Console identity changed during the copy")
+    manifest = {
+        "kind": "online",
+        "namespace": ns,
+        "release": RELEASE,
+        "image": image,
+        "helm": release(ns),
+        "started": started.isoformat(),
+        "finished": now().isoformat(),
+        "offline_seconds": 0,
+        "database_seconds": round(databases),
+        "capture_seconds": round(captured),
+        "claims": claimed,
+        "left_out": {OMITTED: ["*"], "db": ["main", "migrate"]}
+        | {
+            role: [f"{prefix}/{path}" for _, _, prefix, leave in sources for path in leave]
+            for role, sources in FILES.items()
+        },
+        "counts": {k: before[k] for k in COUNTED},
+        # The owner may adopt a device meanwhile. Either count is right then.
+        "counts_after": {k: after[k] for k in COUNTED},
+        "identity_sha256": hashlib.sha256(json.dumps(before["identity"]).encode()).hexdigest(),
+        "listing_format": "tar-entries-v3",
+    }
+    (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    print("PASS online checkpoint", out, "with the console running", flush=True)
 
 
 def namespace(ns, source):
@@ -631,6 +863,7 @@ def restore(source, ns, folder):
         "The source's current values do not match the archive's Network version",
     )
     image, affinity = vendor(source)
+    skip = ROOT_ENTRIES if online(manifest) else ()
     namespace(ns, source)
 
     def fill(role):
@@ -648,7 +881,7 @@ def restore(source, ns, folder):
             with tempfile.TemporaryDirectory(dir=folder) as tmp:
                 again = Path(tmp) / "readback.tar"
                 talos.require(
-                    pull(ns, pod, again) == manifest["claims"][role]["listing"],
+                    pull(ns, pod, again, skip=skip) == manifest["claims"][role]["listing"],
                     f"Restored {role} differs",
                 )
 
@@ -705,7 +938,7 @@ def same_as(manifest, now):
     return (
         hashlib.sha256(json.dumps(now["identity"]).encode()).hexdigest()
         == manifest["identity_sha256"]
-        and {k: now[k] for k in ("sites", "devices", "admins")} == manifest["counts"]
+        and {k: now[k] for k in COUNTED} in (manifest["counts"], manifest.get("counts_after"))
     )
 
 
@@ -727,6 +960,7 @@ def rewind(ns, folder):
     talos.target()
     manifest = json.loads((folder / "manifest.json").read_text())
     talos.require(manifest["namespace"] == ns, "Checkpoint is of another namespace")
+    talos.require(not online(manifest), "Rewind needs an offline checkpoint")
     roles = archived(manifest)
     verify_archives(folder, manifest)
     image, affinity = vendor(ns)
@@ -877,6 +1111,11 @@ def main():
     c.add_argument(
         "--out", type=Path, required=True, help="New private directory outside Git"
     )
+    o = sub.add_parser("online")
+    o.add_argument("--namespace", default=talos.NS)
+    o.add_argument(
+        "--out", type=Path, required=True, help="New private directory outside Git"
+    )
     r = sub.add_parser("restore")
     r.add_argument("--source", default=talos.NS)
     r.add_argument("--namespace", required=True)
@@ -889,12 +1128,12 @@ def main():
     g.add_argument("--name", required=True, help="Checkpoint folder name, such as 20261220T042422Z")
     g.add_argument("--out", type=Path, required=True, help="New private directory outside Git")
     args = parser.parse_args()
-    if args.command == "checkpoint":
+    if args.command in ("checkpoint", "online"):
         talos.require(
             not args.out.resolve().is_relative_to(talos.ROOT),
             "Keep checkpoints outside the repository",
         )
-        checkpoint(args.namespace, args.out)
+        (checkpoint if args.command == "checkpoint" else take_online)(args.namespace, args.out)
     elif args.command == "restore":
         restore(args.source, args.namespace, args.archive)
     elif args.command == "upload":

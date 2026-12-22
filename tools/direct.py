@@ -38,7 +38,9 @@ def shell(service, script):
         raise RuntimeError(f"{service} verification failed") from exc
 
 
-def snapshot(execute=shell, *, configured=False):
+def snapshot(execute=shell, *, configured=False, legacy=True):
+    # Pass legacy=False with Network 11. It keeps its data in PostgreSQL, and a
+    # console restored from an online checkpoint has an empty MongoDB.
     # Check from Core's namespace too. A healthy container could be stranded
     # in the old loopback namespace following a Docker restart.
     if configured:
@@ -107,7 +109,7 @@ def snapshot(execute=shell, *, configured=False):
             "mongo 127.0.0.1:27117/ace --quiet --eval 'db.getCollectionNames().length'",
         )
     )
-    if min(tables) < 1 or collections < 1:
+    if min(tables) < 1 or legacy and collections < 1:
         raise RuntimeError("Missing database content")
     print(
         f"PASS Core, identity, Network, AMQP, PostgreSQL tables {tables}, ace collections {collections}",

@@ -175,11 +175,10 @@ A console can take this chart from a Flux `HelmRelease` that pins a commit
 of this repository, with its values in another repository. Then change the
 values or the pinned commit there, not with `helm upgrade`:
 `postgres_upgrade.py` and `network11.py` refuse until that HelmRelease is
-suspended. A checkpoint stops the roles without suspending Flux. It checks
-that every role stayed stopped and unedited while the claims were copied,
-and otherwise fails, because an upgrade in the middle would start a
-database under the copy. Don't merge a change to the console while a
-checkpoint is due.
+suspended. A checkpoint doesn't suspend Flux. It checks that nothing edited
+or restarted a role while the claims were copied, and otherwise fails: an
+upgrade in the middle of an offline one would start a database under the
+copy. Don't merge a change to the console while a checkpoint is due.
 
 External Secrets can own the credentials Secret. Give it one Azure Key
 Vault document for the passwords and one for the certificates, each a JSON

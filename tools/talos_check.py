@@ -231,7 +231,7 @@ def main():
     check.verify_public_files(execute)
     check.verify_peers(execute)
     check.verify_rpc(execute)
-    check.snapshot(execute, configured=args.configured)
+    check.snapshot(execute, configured=args.configured, legacy=NETDB not in before)
     if NETDB in before:
         verify_network11(execute)
     if len(before["identity"]) > 4:
