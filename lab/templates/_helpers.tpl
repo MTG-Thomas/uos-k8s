@@ -77,6 +77,7 @@ command: ["/bin/bash", "/lab/{{ .script }}.sh"]
 {{- if include "direct.network11" . }}
   {{- $_ := set $files "network" (list "network11/network.sh" "network11/systemctl.sh" "network/ready.sh") }}
   {{- $_ := set $files "netdb" (list "network11/netdb.sh") }}
+  {{- $_ := set $files "core" (append $files.core "network11/ui.conf") }}
 {{- end }}
 {{- if include "direct.directory" . }}
   {{- $_ := set $files "identity" (append $files.identity "directory/directory.sh") }}

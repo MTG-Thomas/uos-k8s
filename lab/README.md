@@ -1,6 +1,6 @@
 # UniFi OS Server without a systemd daemon
 
-**uos-direct 0.8.2 · UniFi OS Server 6.0.24 · Linux amd64 · isolated experiment**
+**uos-direct 0.8.3 · UniFi OS Server 6.0.24 · Linux amd64 · isolated experiment**
 
 The [multi-node lab](../docs/multi.md) runs seven pods on three workers. Optional `preferredNodes` entries influence initial placement. A local persistent volume can tie its pod to a worker even after the placement preference changes.
 
@@ -135,6 +135,14 @@ every start, as the console's own app updater would, and adds a `netdb`
 pod on the same reviewed upstream `postgres` digest. Only Network reaches
 it, with a password from the credentials Secret's `network` key. Network
 11 copies MongoDB into PostgreSQL once and then stops reading it.
+
+Core's nginx serves each app's UI from its own disk, and Core's image holds
+Network 10's. With Network 11 on, [`network11/ui.conf`](network11/ui.conf)
+fetches `/app-assets/network/` from the running Network over the existing
+bridge instead, behind the same session check. Without it the console signs
+in, but Network's main script is a 404. Every layout also marks Core's own
+error replies `no-store`: a browser that cached that 404 kept failing after
+the script was back.
 
 The move is one-way. Use [`tools/network11.py`](../tools/network11.py)
 after a checkpoint: `rollback` writes that checkpoint back over every

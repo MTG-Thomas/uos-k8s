@@ -159,6 +159,18 @@ def verify_network11(execute):
     ).strip()
     talos.require(tables.isdigit() and int(tables) > 0, "No Network 11 configuration")
     execute("network", "test -s /data/unifi/data/db_migrator/version")
+    # A 200 from Network and a 401 from Core cover the route up to the session.
+    execute(
+        "core",
+        "ui=http://127.0.0.1:8081/app-unifi; "
+        "index=$(curl -fsS --max-time 10 $ui/manifest.json | jq -er .uiIndex); "
+        "curl -fsS --max-time 10 -o /dev/null $ui/$index; "
+        "nginx -T 2>/dev/null | grep -qF 'location ~ ^/app-assets/network/'; "
+        "curl -ksS --max-time 10 -o /dev/null -D - https://127.0.0.1/app-assets/network/$index | "
+        "tr -d '\\r' | awk 'NR == 1 && $2 == 401 {a = 1} "
+        "tolower($0) == \"cache-control: no-store\" {b = 1} END {exit !(a && b)}'",
+    )
+    print("PASS Core serves the running Network's own UI, signed-in sessions only", flush=True)
     print(f"PASS Network {version} on its own PostgreSQL with {tables} configuration tables", flush=True)
 
 

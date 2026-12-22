@@ -30,7 +30,7 @@ data:
 {{- end }}
 {{- end }}
 {{- if include "direct.network11" . }}
-{{- range $path, $_ := .Files.Glob "network11/*.sh" }}
+{{- range $path, $_ := .Files.Glob "network11/*" }}
   {{ replace "/" "-" $path }}: |
     {{- $.Files.Get $path | nindent 4 }}
 {{- end }}

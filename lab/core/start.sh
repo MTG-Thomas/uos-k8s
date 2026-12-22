@@ -26,6 +26,15 @@ export NODE_CONFIG='{"discovery":{"discoveryClientUrl":"http://127.0.0.1:11002"}
 (umask 077; jq -n --rawfile pw /auth/password --arg host "$PGHOST" \
    '{postgres:{host:$host,port:5432,user:"unifi-core",database:"unifi-core",password:($pw|rtrimstr("\n"))}}' \
    > /data/unifi-core/config/overrides/local.json)
+http=/usr/share/unifi-core/http
+# Browsers and proxies may keep an error that carries no caching headers. One
+# cached 404 for an app's main script hid Network after the script was back.
+sed -i 's/^    internal;$/&\n    add_header Cache-Control "no-store" always;/' "$http/errors.conf"
+grep -q no-store "$http/errors.conf"
+if [[ -f /lab/ui.conf ]]; then
+    install -m 0644 /lab/ui.conf /etc/nginx/network-ui.conf
+    echo 'include /etc/nginx/network-ui.conf;' >> "$http/shared-server-defaults.conf"
+fi
 dbus-daemon --system --fork --nopidfile
 nginx -c /etc/nginx/nginx.conf
 ./hooks/pre-start >/tmp/core-hook.log 2>&1

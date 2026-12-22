@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
@@ -420,9 +421,38 @@ class Network11Test(unittest.TestCase):
             {("StatefulSet", "netdb"), ("Service", "netdb"),
              ("NetworkPolicy", "netdb"), ("NetworkPolicy", "network-netdb")},
         )
-        for role in ROLES - {"network"}:
+        for role in ROLES - {"network", "core"}:
             self.assertEqual(self.on["StatefulSet", role], self.off["StatefulSet", role])
-        self.assertNotEqual(self.checksum(self.on, "network"), self.checksum(self.off, "network"))
+        for role in ("network", "core"):
+            self.assertNotEqual(self.checksum(self.on, role), self.checksum(self.off, role))
+
+    def test_core_fetches_the_running_networks_ui(self):
+        def scripts(objects):
+            volumes = objects["StatefulSet", "core"]["spec"]["template"]["spec"]["volumes"]
+            (volume,) = [v for v in volumes if v["name"] == "scripts-core"]
+            return volume["configMap"]["items"]
+
+        item = {"key": "network11-ui.conf", "path": "ui.conf"}
+        self.assertEqual([i for i in scripts(self.on) if i not in scripts(self.off)], [item])
+        conf = self.on["ConfigMap", "scripts"]["data"]["network11-ui.conf"]
+        # Core's session check runs before the rewrite, for static names only.
+        self.assertLess(conf.index("/auth.conf;"), conf.index("rewrite "))
+        self.assertIn("proxy_pass http://127.0.0.1:8081;", conf)
+        self.assertIn("proxy_intercept_errors on;", conf)
+        (pattern,) = re.findall(r"^location ~ (\S+) \{$", conf, re.M)
+        for path, match in (
+            ("/app-assets/network/react/js/swai.7392580235e50e116f0f.js", True),
+            ("/app-assets/network/angular/images/grid@2x.png", True),
+            ("/app-assets/network/..;/api/self", False),
+            ("/app-assets/users/main.js", False),
+        ):
+            self.assertEqual(bool(re.match(pattern, path)), match, path)
+
+    def test_core_errors_are_never_cached(self):
+        start = self.off["ConfigMap", "scripts"]["data"]["core-start.sh"]
+        self.assertIn('add_header Cache-Control "no-store" always;', start)
+        self.assertLess(start.index("no-store"), start.index("nginx -c "))
+        self.assertLess(start.index("network-ui.conf"), start.index("nginx -c "))
 
     def test_database_is_reachable_only_from_network(self):
         policy = self.on["NetworkPolicy", "netdb"]["spec"]
