@@ -146,6 +146,22 @@ class OffsiteTest(unittest.TestCase):
             checkpoint.download(self.folder.name, Path(self.tmp.name) / "partial")
 
 
+class AzCommandTest(unittest.TestCase):
+    def command(self, subscription):
+        from unittest.mock import patch
+
+        done = checkpoint.subprocess.CompletedProcess([], 0, "[]")
+        with patch.object(checkpoint, "SUBSCRIPTION", subscription), patch.object(
+            checkpoint.subprocess, "run", return_value=done
+        ) as run:
+            checkpoint.az("list")
+        return run.call_args.args[0]
+
+    def test_subscription_is_passed_only_when_set(self):
+        self.assertNotIn("--subscription", self.command(""))
+        self.assertEqual(self.command("sub-1")[-2:], ["--subscription", "sub-1"])
+
+
 class PullRetryTest(unittest.TestCase):
     """A fake helper holding a spooled archive, with a flaky exec stream."""
 

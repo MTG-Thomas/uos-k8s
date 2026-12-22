@@ -82,6 +82,8 @@ ROOT_ENTRIES = (".", "lost+found")
 # Off-site copies. Override both for another subscription.
 ACCOUNT = os.environ.get("UOS_BACKUP_ACCOUNT", "stexampleuosbackup")
 CONTAINER = os.environ.get("UOS_BACKUP_CONTAINER", "uos-checkpoints")
+# Picks one of several signed-in Azure accounts without changing the default.
+SUBSCRIPTION = os.environ.get("UOS_BACKUP_SUBSCRIPTION", "")
 # The node assigns SELinux labels. They are not part of the console state.
 SELINUX = "SCHILY.xattr.security.selinux"
 TAR = [
@@ -1024,6 +1026,7 @@ def az(*args, timeout=3600):
     command = [shutil.which("az") or "az", "storage", "blob", *args]
     command += ["--auth-mode", "login", "--account-name", ACCOUNT]
     command += ["--container-name", CONTAINER, "--only-show-errors", "-o", "json"]
+    command += ["--subscription", SUBSCRIPTION] if SUBSCRIPTION else []
     return subprocess.run(
         command, check=True, stdout=subprocess.PIPE, text=True, timeout=timeout
     ).stdout

@@ -123,7 +123,17 @@ and take one before every upgrade.
 | --- | --- |
 | Capture | Databases 43 s, everything 51 s. 398 MB in six archives. No pod restarted. |
 | Restore into `uos-restore` | Identity and site, device and admin counts match. Every console check passes. |
-| Contents against the running console 15 minutes later | 216 tables. 210 have identical rows. The other six hold tasks, heartbeats and statistics that both consoles keep writing. Core's files are identical except its daily pressure statistics. |
+| Contents against the running console 15 minutes later | 216 tables. 209 have identical rows. The other seven are Core's device and task tables (Core lists its own pod's address as a device), Identity's key-value table and Network's heartbeats and statistics, which both consoles keep writing. Core's files are identical except its daily pressure statistics. |
+
+The scheduled job then ran once in online mode, and its Azure copy was
+restored:
+
+| Full path on 2026-12-22 | Result |
+| --- | --- |
+| Capture in the job | Databases 72 s, everything 82 s. No pod restarted. |
+| Download from Azure | 34 s, 415 MB, every hash matched |
+| Restore into `uos-restore` to a usable console | 476 s, identity and counts matched. Every console check passes. |
+| Contents against the running console 14 minutes later | 210 of 216 tables have identical rows. The other six are among the seven above. |
 
 That console had no devices yet. Repeat the drill once it manages some.
 
@@ -146,13 +156,16 @@ snapshot target. It was created with the Azure CLI on 2026-12-20.
 file as one blob tagged with its SHA-256, the manifest last, and never
 overwrites. `download` refuses a copy without a manifest. It checks each
 file against its tag and the manifest before `restore` can use it. Set
-`UOS_BACKUP_ACCOUNT` and `UOS_BACKUP_CONTAINER` for another target.
+`UOS_BACKUP_ACCOUNT` and `UOS_BACKUP_CONTAINER` for another target. If
+the Azure CLI holds several sign-ins, set `UOS_BACKUP_SUBSCRIPTION` to one that
+belongs to the account with the role. The default sign-in stays as it is.
 
 ### Scheduled copies
 
-A Kubernetes CronJob runs `checkpoint` and then `upload` every day at
-08:30 UTC. It uses a workload identity that can only create and read blobs.
-The console is offline for about six minutes. The tool comes from a pinned
+A Kubernetes CronJob takes a checkpoint and uploads it every day at
+08:30 UTC. Monday to Saturday it runs `online` and the console stays up. On
+Sunday it runs `checkpoint`, with the console offline for about nine minutes.
+It uses a workload identity that can only create and read blobs. The tool comes from a pinned
 commit of this repository, and each file is checked against a SHA-256 pin.
 An alert fires when 26 hours pass without a verified upload.
 
@@ -168,6 +181,7 @@ fetches it in 8 MiB reads, so one dropped stream costs one read.
 | 2026-12-20 19:07 | Job pod across the WAN, service address | Identity copy failed after three dropped streams; 13 minutes offline |
 | 2026-12-20 19:45 | Job pod and API server on the console's side | `20261220T194501Z`, 341 s offline, uploaded and downloaded with matching hashes |
 | 2026-12-21 06:12 | Same, first run with Network 11 | `20261221T061234Z`, 540 s offline, seven claims including `netdb`, about 1 GB |
+| 2026-12-22 22:16 | Same, first `online` run | `20261222T221656Z`, no downtime, 415 MB, then restored from Azure |
 
 ## Proposed first checkpoint
 
