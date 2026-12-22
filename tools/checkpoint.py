@@ -140,6 +140,15 @@ def stop(ns):
         print("stopped", ",".join(group), flush=True)
 
 
+def generations(ns):
+    """Changes when anything edits a role's StatefulSet, such as a Helm upgrade."""
+    return {
+        role: (sts["metadata"]["generation"], sts["spec"]["replicas"])
+        for role in (r for group in order(ns) for r in group)
+        for sts in (statefulset(ns, role),)
+    }
+
+
 def start(ns):
     for group in reversed(order(ns)):
         for role in group:
@@ -477,6 +486,10 @@ def checkpoint(ns, out):
     stop(ns)
     stopped = time.monotonic()
     try:
+        held = generations(ns)
+        talos.require(
+            all(replicas == 0 for _, replicas in held.values()), "A role is not stopped"
+        )
 
         def copy(role):
             path = out / f"{role}.tar"
@@ -495,6 +508,10 @@ def checkpoint(ns, out):
         roles = claims(ns)
         with ThreadPoolExecutor(COPIES) as pool:
             manifest["claims"] = dict(zip(roles, pool.map(copy, roles)))
+        talos.require(
+            generations(ns) == held,
+            "The release changed while its claims were copied. Discard this checkpoint.",
+        )
     finally:
         copied = time.monotonic()
         start(ns)

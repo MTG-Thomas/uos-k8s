@@ -28,12 +28,13 @@ import time
 from pathlib import Path
 
 if __package__:
-    from . import checkpoint, postgres_upgrade, talos, talos_check
+    from . import checkpoint, postgres_upgrade, talos, talos_check, vault
 else:
     import checkpoint
     import postgres_upgrade
     import talos
     import talos_check
+    import vault
 
 PACKAGES = {
     "unifi-matter-controller-1.0.3.deb": "e13e0ec75340a0bcb56b900c55663382411915c57a89449677a1e1eb11b19186",
@@ -95,7 +96,7 @@ def enabled(ns):
 def same_chart(ns):
     release = postgres_upgrade.deployed(ns)
     talos.require(
-        release["chart"] == f"uos-direct-{postgres_upgrade.chart_version()}",
+        postgres_upgrade.same_version(release["chart"]),
         "Upgrade the release to this chart first, with its usual values",
     )
     return release
@@ -139,6 +140,7 @@ def prepare(ns, packages):
         talos.require(checkpoint.sha256(packages / name) == digest, f"{name} hash mismatch")
     secret = talos.get("secret", "-n", ns, SECRET)
     if "network" not in secret["data"]:
+        talos.require(not vault.owner(secret), "Add the network key to the vault instead")
         # Generated here and sent on stdin. Never printed or written to disk.
         # The replace carries the resourceVersion, so a concurrent change fails.
         secret["data"]["network"] = base64.b64encode(secrets.token_hex(32).encode()).decode()
@@ -190,6 +192,7 @@ def matching_checkpoint(ns, folder):
 
 def upgrade(ns, folder, image):
     talos.target()
+    talos.helm_allowed(ns)
     release = same_chart(ns)
     talos.require(not enabled(ns), "Network 11 is already enabled")
     talos.require(has_password(ns), "Run prepare first: no network password")
@@ -254,6 +257,7 @@ def compare(ns, before_file, out):
 
 def rollback(ns, folder):
     talos.target()
+    talos.helm_allowed(ns)
     same_chart(ns)
     talos.require(enabled(ns), "Network 11 is not enabled")
     manifest = json.loads((folder / "manifest.json").read_text())

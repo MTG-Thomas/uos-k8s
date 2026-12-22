@@ -1,9 +1,11 @@
 """Renew the split console's internal certificates without touching database passwords.
 
 Issues both CA bundles and every peer and MongoDB leaf together in a
-disposable pod with no network, keeps `core` and `ulp` from the existing
-Secret, then stops and restarts all seven roles. New key material stays
-in memory and in the cluster. Nothing private is printed.
+disposable pod with no network, keeps every database password from the
+existing Secret, then stops and restarts every role. When External Secrets
+owns the Secret, the new certificates go to its Key Vault document and the
+tool waits for the cluster copy. Otherwise key material stays in memory and
+in the cluster. Nothing private is printed.
 
     python tools/renew_certs.py --namespace uos-restore --days 730
 """
@@ -16,13 +18,15 @@ import sys
 import time
 
 if __package__:
-    from . import checkpoint, talos
+    from . import checkpoint, talos, vault
 else:
     import checkpoint
     import talos
+    import vault
 
 SECRET = "uos-auth"
 PASSWORDS = ("core", "ulp")
+OPTIONAL = ("directory", "network")  # chart modes directory and network11
 CERTS = (
     "bridge.crt",
     "ca.crt",
@@ -168,7 +172,10 @@ def main():
     talos.target()
     current = talos.get("secret", "-n", ns, SECRET)
     data = current["data"]
-    talos.require(set(data) == {*CERTS, *PASSWORDS}, "Unexpected Secret keys")
+    talos.require(
+        {*CERTS, *PASSWORDS} <= set(data) <= {*CERTS, *PASSWORDS, *OPTIONAL},
+        "Unexpected Secret keys",
+    )
     before = checkpoint.identity(ns)
     new = issue(ns, args.days)
     replacement = {
@@ -188,12 +195,16 @@ def main():
         "data": {**data, **new},
     }
     talos.require(
-        all(replacement["data"][k] == data[k] for k in PASSWORDS), "Passwords changed"
+        all(replacement["data"][k] == data[k] for k in set(data) - set(CERTS)),
+        "Passwords changed",
     )
     started = time.monotonic()
     checkpoint.stop(ns)
     try:
-        talos.kube("replace", "-f", "-", obj=replacement)
+        if vault.owner(current):
+            vault.save(ns, current, new)
+        else:
+            talos.kube("replace", "-f", "-", obj=replacement)
     finally:
         checkpoint.start(ns)
     after = checkpoint.identity(ns)

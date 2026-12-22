@@ -103,6 +103,11 @@ def chart_version():
     raise RuntimeError("Chart has no version")
 
 
+def same_version(chart):
+    # Flux appends the source revision to the version: 0.8.3+a5527ef.
+    return chart.split("+")[0] == f"uos-direct-{chart_version()}"
+
+
 def db_image(ns):
     return checkpoint.statefulset(ns, "db")["spec"]["template"]["spec"]["containers"][
         0
@@ -194,9 +199,10 @@ def restart_identity(ns):
 
 def upgrade(ns, image):
     talos.target()
+    talos.helm_allowed(ns)
     release = deployed(ns)
     talos.require(
-        release["chart"] == f"uos-direct-{chart_version()}",
+        same_version(release["chart"]),
         "Upgrade the release to this chart first, with its usual values",
     )
     talos.require(
@@ -236,6 +242,7 @@ def upgrade(ns, image):
 
 def rollback(ns):
     talos.target()
+    talos.helm_allowed(ns)
     deployed(ns)
     talos.require(
         db_image(ns) != talos_check.REPO + "@" + talos_check.check.PIN["manifest"],

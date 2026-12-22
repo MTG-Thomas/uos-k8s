@@ -169,6 +169,28 @@ the role, database and folder unused. Syncing a directory also needs egress
 from the identity pod to that provider, which neither the chart nor the
 Talos policy allows. See [the analysis](../experiments/directory/README.md).
 
+## Under Flux and a secret store
+
+A console can take this chart from a Flux `HelmRelease` that pins a commit
+of this repository, with its values in another repository. Then change the
+values or the pinned commit there, not with `helm upgrade`:
+`postgres_upgrade.py` and `network11.py` refuse until that HelmRelease is
+suspended. A checkpoint stops the roles without suspending Flux. It checks
+that every role stayed stopped and unedited while the claims were copied,
+and otherwise fails, because an upgrade in the middle would start a
+database under the copy. Don't merge a change to the console while a
+checkpoint is due.
+
+External Secrets can own the credentials Secret. Give it one Azure Key
+Vault document for the passwords and one for the certificates, each a JSON
+object of keys, and read both with `dataFrom.extract`: together they are
+close to the vault's 25 KB limit for one value. Every key must be in the
+vault before External Secrets takes the Secret over, because it removes any
+other. [`tools/renew_certs.py`](../tools/renew_certs.py) then writes new
+certificates to the vault through [`tools/vault.py`](../tools/vault.py).
+`directory.py prepare` and `network11.py prepare` don't add a password to
+such a Secret. Add the key to the vault first.
+
 ## What remains
 
 This is a first-boot lab. Discovery and the host updater are absent. Expect warnings for missing LAN metadata, external downloads and the alarm service on port 11010. Do not rely on cloud access, application management, credential helpers, backup, restore, adoption or failover. Before advancing a [vendor update](../docs/updates.md), recheck the D-Bus calls, socket activation, Node flags, Java options, migration commands, certificate tools, port bindings, pod identity after rescheduling and both setup states.

@@ -73,6 +73,34 @@ def get(*args):
     return json.loads(kube("get", *args, "-o", "json"))
 
 
+HELMRELEASE = "helmreleases.helm.toolkit.fluxcd.io"
+
+
+def flux_release(ns, name="split"):
+    """The Flux HelmRelease that owns this Helm release, or None."""
+    if not kube("get", "crd", HELMRELEASE, "--ignore-not-found", "-o", "name"):
+        return None
+    found = [
+        r
+        for r in get(HELMRELEASE, "-A")["items"]
+        if r["spec"].get("releaseName") == name
+        and r["spec"].get("targetNamespace", r["metadata"]["namespace"]) == ns
+    ]
+    require(len(found) < 2, "More than one HelmRelease owns this release")
+    return found[0] if found else None
+
+
+def helm_allowed(ns):
+    """Flux would revert a manual Helm change, or upgrade in the middle of one."""
+    release = flux_release(ns)
+    if release and not release["spec"].get("suspend"):
+        meta = release["metadata"]
+        raise RuntimeError(
+            f"Flux owns this release. Suspend HelmRelease {meta['namespace']}/{meta['name']} "
+            "first, and put the same change in Git before resuming it."
+        )
+
+
 def create(obj):
     meta = json.loads(kube("create", "-f", "-", "-o", "json", obj=obj))["metadata"]
     print(obj["kind"], meta["name"], flush=True)

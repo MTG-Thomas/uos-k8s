@@ -17,10 +17,11 @@ import secrets
 import subprocess
 
 if __package__:
-    from . import talos, talos_check
+    from . import talos, talos_check, vault
 else:
     import talos
     import talos_check
+    import vault
 
 SECRET = "uos-auth"
 KEY = "directory"
@@ -32,6 +33,7 @@ def prepare(ns):
     if KEY in secret["data"]:
         print("PASS", SECRET, "already holds a directory password", flush=True)
         return
+    talos.require(not vault.owner(secret), "Add the directory key to the vault instead")
     # Generated here and sent on stdin. Never printed or written to disk.
     # The replace carries the resourceVersion, so a concurrent change fails.
     secret["data"][KEY] = base64.b64encode(secrets.token_hex(32).encode()).decode()
