@@ -421,3 +421,8 @@ schemas first for any other pair, or restore a checkpoint.
 | Revert | 11.1.61 served again with the same schema and settings, once the pod was deleted |
 | With the database's own client tools (chart 0.9.1) | Migrated and served. Two new steps ran: `dynamic_dns.server` widened from 255 to 1024 characters, and stale device commands deleted. Settings, sites, admins and every other configuration table kept their row counts, apart from the log of offline periods. `talos_check.py --configured` passed. |
 | Back to 11.1.61 after that | Refused, then served with the same data once the recorded version was reset |
+
+**Applied to the console the same day.** Online checkpoint `20261223T223838Z`,
+then chart 0.9.1 through Flux at 22:52 UTC. Network was away for under two
+minutes, and no other pod restarted. The same two steps ran, the schema differs
+only in the widened column, and `talos_check.py --configured` passed.
