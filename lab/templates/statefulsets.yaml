@@ -315,6 +315,9 @@ spec:
               - key: {{ replace "/" "-" $path }}
                 path: {{ base $path }}
               {{- end }}
+              {{- if and (eq $role "core") (include "direct.accessLogin" $) }}
+              - {key: access.json, path: access.json}
+              {{- end }}
         {{- end }}
         {{- end }}
         {{- range $role := list "core" "ulp" }}

@@ -132,7 +132,7 @@ membership in Site Manager. Review the required Entra consent and licensing.
 [Ubiquiti's Entra guide](https://help.ui.com/hc/en-us/articles/30968066908439-Integrating-Microsoft-Entra-with-UniFi-Fabrics)
 requires P1 or P2 for group synchronization. Leave **Enforce IdP Authentication**
 off. It can affect other UI services across the entire email domain. Cloudflare
-Access does not provision UniFi accounts or pass a logged-in session to UOS.
+Access does not provision UniFi accounts.
 
 The first-install runtime check expects `notSetup` and should end at owner
 claim. Keep the checks for the pinned image, per-role connectivity, volume
@@ -142,14 +142,20 @@ to make a fresh-install test pass.
 
 ## Per-person login
 
-Cloudflare can forward an identity in `Cf-Access-Jwt-Assertion`. An app
-that consumes it must [validate the signed assertion](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/)
-including issuer, audience and expiry. I found no documented trusted-header
-login for UOS Server 6.0.24. Passing the email through cannot create a
-UniFi session or grant a site role. Keep individual UI accounts, MFA and
-least-privilege UniFi roles. Site Manager remains a separate sign-in path.
-Check offboarding on both paths using a test operator. Do not share an
-owner session or translate an email header into an administrator account.
+Cloudflare forwards the signed-in person in `Cf-Access-Jwt-Assertion`. UOS
+Server 6.0.24 has no documented login for that. The chart's opt-in
+[`accessLogin`](../lab/README.md#sign-in-with-cloudflare-access) adds one: it
+[validates the assertion](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/)
+and has Core start an ordinary session for the one active UniFi user with the
+same email. Without it, each person signs in twice.
+
+Keep individual UI accounts and least-privilege UniFi roles. The option
+creates no user and grants no role, but a person with a matching UniFi
+account no longer enters UniFi's own password or MFA. Access then carries
+that whole decision, so require MFA there. Never trust the email header, or
+the assertion without checking its signature, issuer, audience and expiry.
+Site Manager remains a separate sign-in path. Check offboarding on both paths
+using a test operator. Do not share an owner session.
 
 For this deployment, first evaluate a company-owned
 [UniFi MSP Account](https://help.ui.com/hc/en-us/articles/44228713049879-Multi-Tenant-Customer-Management-With-an-MSP-Account).

@@ -1,6 +1,6 @@
 # UniFi OS Server without a systemd daemon
 
-**uos-direct 0.8.3 · UniFi OS Server 6.0.24 · Linux amd64 · isolated experiment**
+**uos-direct 0.9.0 · UniFi OS Server 6.0.24 · Linux amd64 · isolated experiment**
 
 The [multi-node lab](../docs/multi.md) runs seven pods on three workers. Optional `preferredNodes` entries influence initial placement. A local persistent volume can tie its pod to a worker even after the placement preference changes.
 
@@ -193,3 +193,51 @@ such a Secret. Add the key to the vault first.
 ## What remains
 
 This is a first-boot lab. Discovery and the host updater are absent. Expect warnings for missing LAN metadata, external downloads and the alarm service on port 11010. Do not rely on cloud access, application management, credential helpers, backup, restore, adoption or failover. Before advancing a [vendor update](../docs/updates.md), recheck the D-Bus calls, socket activation, Node flags, Java options, migration commands, certificate tools, port bindings, pod identity after rescheduling and both setup states.
+
+## Sign in with Cloudflare Access
+
+`accessLogin` signs a browser into UniFi with the identity Cloudflare Access
+already proved. It is off by default and needs the split layout.
+
+```yaml
+accessLogin:
+  enabled: true
+  team: example            # example.cloudflareaccess.com
+  audience: <64 hex>       # the console application's audience tag
+```
+
+Core signs its sessions with a key that exists only in its memory, so nothing
+else can issue one. Its own `POST /api/oauth/token` asks Identity which user a
+token belongs to, then starts a session. [`access.cjs`](access/access.cjs) is
+preloaded into Core's Node process and uses that:
+
+1. Any page of the UI sends a browser with an Access assertion and no valid
+   session to `/access-login`, which posts to `/access-login/session` and then
+   returns to that page.
+2. The hook checks the assertion's RS256 signature against the team's public
+   keys, and its issuer, audience, type and dates. It finds the one active
+   user with that email in Identity's list.
+3. It gives Core a random ticket that works once within 10 seconds. When Core
+   asks Identity about it, the hook answers. Any other token still goes to
+   Identity.
+4. Core issues its ordinary `TOKEN` cookie. The hook shortens the cookie to
+   the end of the Access session.
+
+No vendor file changes, and no password or signing key is stored. Service
+tokens, unknown emails, duplicate emails and inactive users are refused with
+a link to the ordinary sign-in at `/login?local`, which always works. It also
+follows a sign-out, for one minute, and serves access without Cloudflare.
+
+Core needs HTTPS to `<team>.cloudflareaccess.com` to read the public keys. If
+that fails, only this sign-in fails, and the page says to try again instead of
+refusing the person. Each attempt leaves an `Access sign-in` line, without
+an email or token, in `/tmp/core.log` in the Core container. The hook depends on Core's
+`/api/oauth/token`, its call to `login_by_oauth_token` on port 9080 and
+Identity's `/api/ucore/users`, so test it again on every release.
+
+Tested on 2026-12-23 on a restored copy of the Talos console with a test
+signing key: 35 checks passed, covering a session for the right person in Core
+and Network, links straight to a page, CSRF, sign-out, an outage of the public
+keys, and refusal of missing, forged, expired, wrong-audience, unknown-person
+and service-token assertions. That test did not cover a real Access assertion
+or a real browser.

@@ -82,6 +82,9 @@ command: ["/bin/bash", "/lab/{{ .script }}.sh"]
 {{- if include "direct.directory" . }}
   {{- $_ := set $files "identity" (append $files.identity "directory/directory.sh") }}
 {{- end }}
+{{- if include "direct.accessLogin" . }}
+  {{- $_ := set $files "core" (concat $files.core (list "access/access.cjs" "access/access.html" "access/access.conf")) }}
+{{- end }}
 {{- toJson $files -}}
 {{- end -}}
 
@@ -92,6 +95,24 @@ command: ["/bin/bash", "/lab/{{ .script }}.sh"]
     {{- fail "directory requires the split layout and database.image" -}}
   {{- end -}}
 true
+{{- end -}}
+{{- end -}}
+
+{{/* Core's settings for signing in with Cloudflare Access, or empty. */}}
+{{- define "direct.accessLogin" -}}
+{{- $access := .Values.accessLogin | default dict -}}
+{{- if $access.enabled -}}
+  {{- if ne .Values.layout "split" -}}
+    {{- fail "accessLogin requires the split layout" -}}
+  {{- end -}}
+  {{- if not (regexMatch "^[a-z0-9-]+$" ($access.team | default "")) -}}
+    {{- fail "Set accessLogin.team to the Cloudflare Access team name" -}}
+  {{- end -}}
+  {{- if not (regexMatch "^[a-f0-9]{64}$" ($access.audience | default "")) -}}
+    {{- fail "Set accessLogin.audience to the console application's audience tag" -}}
+  {{- end -}}
+  {{- $issuer := printf "https://%s.cloudflareaccess.com" $access.team -}}
+  {{- dict "issuer" $issuer "audience" $access.audience "certs" (printf "%s/cdn-cgi/access/certs" $issuer) | toJson -}}
 {{- end -}}
 {{- end -}}
 
@@ -143,5 +164,8 @@ true
 {{- end }}
 {{- if and (has .role (list "core" "identity")) (include "direct.directory" .root) }}
   {{- include "direct.links" .root | sha256sum }}
+{{- end }}
+{{- if eq .role "core" }}
+  {{- with include "direct.accessLogin" .root }}{{ . | sha256sum }}{{ end }}
 {{- end }}
 {{- end -}}

@@ -74,3 +74,12 @@ network11:
 # prepare adds it. Turning it off leaves its role, database and data unused.
 directory:
   enabled: false
+# Opt-in sign-in with the identity Cloudflare Access already proved. Core
+# verifies the Access assertion for this team and audience, then starts a
+# session for the one active UniFi user with the same email. It creates no
+# users and grants no roles. /login remains the ordinary UniFi sign-in.
+# Core needs HTTPS to <team>.cloudflareaccess.com for the public keys.
+accessLogin:
+  enabled: false
+  team: ""
+  audience: ""

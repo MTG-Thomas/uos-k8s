@@ -35,6 +35,12 @@ if [[ -f /lab/ui.conf ]]; then
     install -m 0644 /lab/ui.conf /etc/nginx/network-ui.conf
     echo 'include /etc/nginx/network-ui.conf;' >> "$http/shared-server-defaults.conf"
 fi
+# Only a console that finished setup offers the Access sign-in.
+if [[ -f /lab/access.conf ]]; then
+    install -m 0644 /lab/access.conf /etc/nginx/access-login.conf
+    install -m 0644 /lab/access.html /etc/nginx/access-login.html
+    echo 'include /etc/nginx/access-login.conf;' >> "$http/shared-post-setup-server.conf"
+fi
 dbus-daemon --system --fork --nopidfile
 nginx -c /etc/nginx/nginx.conf
 ./hooks/pre-start >/tmp/core-hook.log 2>&1

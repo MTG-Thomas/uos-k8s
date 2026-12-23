@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Signing in to UniFi</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; display: grid; place-content: center; min-height: 90vh; text-align: center; color-scheme: light dark }
+</style>
+<p id="say">Signing in…</p>
+<p id="other" hidden><a href="/login?local">Sign in with a UniFi account</a></p>
+<script>
+  const key = "access-login";
+  // nginx appends the original address as it was, so take everything after to=.
+  const target = () => {
+    const to = location.search.replace(/^\?to=/, "");
+    try {
+      let url = new URL(to || "/", location.origin);
+      // UniFi's login page names the page it would have opened.
+      if (url.pathname === "/login") url = new URL(url.searchParams.get("redirect") || "/", location.origin);
+      const own = url.origin === location.origin && !/^\/(access-)?login/.test(url.pathname);
+      return own ? url.pathname + url.search : "/";
+    } catch {
+      return "/";
+    }
+  };
+  const stop = (text) => {
+    document.getElementById("say").textContent = text;
+    document.getElementById("other").hidden = false;
+  };
+  (async () => {
+    // Being sent back within seconds means the session did not stick.
+    if (Date.now() - Number(sessionStorage.getItem(key)) < 10000) {
+      sessionStorage.removeItem(key);
+      return stop("UniFi did not keep the session.");
+    }
+    try {
+      const r = await fetch("/access-login/session", { method: "POST" });
+      if (r.status === 204) {
+        sessionStorage.setItem(key, Date.now());
+        return location.replace(target());
+      }
+      stop(r.status === 401 ? "No active UniFi user matches your account." : "UniFi could not start a session. Try again in a minute.");
+    } catch {
+      stop("UniFi did not answer.");
+    }
+  })();
+</script>
+</html>

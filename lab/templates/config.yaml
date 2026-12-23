@@ -43,3 +43,10 @@ data:
     {{- $.Files.Get $path | nindent 4 }}
 {{- end }}
 {{- end }}
+{{- with include "direct.accessLogin" . }}
+  access.json: {{ . | quote }}
+{{- range $path, $_ := $.Files.Glob "access/*" }}
+  {{ replace "/" "-" $path }}: |
+    {{- $.Files.Get $path | nindent 4 }}
+{{- end }}
+{{- end }}

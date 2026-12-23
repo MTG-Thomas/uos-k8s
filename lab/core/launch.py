@@ -21,6 +21,7 @@ os.environ.update(
     LISTEN_PID=str(os.getpid()), LISTEN_FDS="1", LISTEN_FDNAMES="audit-shipper.socket"
 )
 os.umask(0o022)
+hook = "/lab/access.cjs"  # Opt-in sign-in with Cloudflare Access.
 os.execl(
     "/usr/bin/node24",
     "node24",
@@ -29,5 +30,6 @@ os.execl(
     "--openssl-legacy-provider",
     "--no-network-family-autoselection",
     "--dns-result-order=ipv4first",
+    *([f"--require={hook}"] if Path(hook).exists() else []),
     "/usr/share/unifi-core/app/service.js",
 )
