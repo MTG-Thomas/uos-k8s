@@ -91,4 +91,4 @@ cloud is not an option this lab takes.
 | `ucs-agent` 1.8.8+2046 | Installed and enabled on the appliance, not run here. | Credential Server agent. Proxies to ULP, the directory, Access and Core. The directory logs "hub reports no UCS" without it. |
 | `unifi-identity-update` 1.1.16+58 | Installed and enabled on the appliance, not run here. | Identity app updates, port 9081. |
 
-`unifi` 11.1.65 is now on the same channel, after the 11.1.61 the console runs.
+`unifi` 11.1.65 is on the same channel, and the console has since [moved to it](../../docs/recovery.md#later-network-11-builds).

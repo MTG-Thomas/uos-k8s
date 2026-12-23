@@ -87,6 +87,29 @@ spec:
           command: ["/bin/bash", "-ec"]
           args:
             - until pg_isready -q -h {{ $.Release.Name }}-db -U unifi-core; do sleep 2; done
+      {{- else if and (eq $component "network") (include "direct.network11" $) }}
+      initContainers:
+        # Network dumps its database before a migration and for its own
+        # backups. The vendor image has PostgreSQL 16 tools, which refuse a
+        # newer server. Take the client from the database's own image.
+        - name: postgres-client
+          image: {{ $.Values.network11.postgresImage | quote }}
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsUser: 65532
+            runAsGroup: 65532
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 64Mi}
+          command: ["/bin/bash", "-ec"]
+          args:
+            - install -D -m 0755 -t "/client/$PG_MAJOR/bin" "/usr/lib/postgresql/$PG_MAJOR/bin/"{pg_dump,pg_restore,psql}
+          volumeMounts:
+            - {name: postgres-client, mountPath: /client}
       {{- end }}
       containers:
         {{- if eq $component "db" }}
@@ -275,6 +298,7 @@ spec:
             {{- end }}
             {{- if include "direct.network11" $ }}
             - {name: network-auth, mountPath: /auth/network, readOnly: true}
+            - {name: postgres-client, mountPath: /postgres-client, readOnly: true}
             {{- end }}
             - {name: scripts-network, mountPath: /lab, readOnly: true}
             - {name: state, mountPath: /data, subPath: network}
@@ -342,6 +366,7 @@ spec:
             secretName: {{ $.Values.credentials | quote }}
             defaultMode: 0400
             items: [{key: network, path: password}]
+        - {name: postgres-client, emptyDir: {sizeLimit: 32Mi}}
         {{- end }}
         {{- if has $component (list "app" "mongo" "tunnel") }}
         - name: mongo-tls

@@ -1,6 +1,6 @@
 # UniFi OS Server without a systemd daemon
 
-**uos-direct 0.9.0 · UniFi OS Server 6.0.24 · Linux amd64 · isolated experiment**
+**uos-direct 0.9.1 · UniFi OS Server 6.0.24 · Linux amd64 · isolated experiment**
 
 The [multi-node lab](../docs/multi.md) runs seven pods on three workers. Optional `preferredNodes` entries influence initial placement. A local persistent volume can tie its pod to a worker even after the placement preference changes.
 
@@ -130,11 +130,17 @@ serve stale data. See [the upgrade record](../docs/recovery.md#postgresql-19-for
 ## Network 11
 
 With `layout=split`, `network11.enabled` installs Ubiquiti's hash-pinned
-Network 11.1.61 and Matter controller packages from the Network claim at
+Network 11.1.65 and Matter controller packages from the Network claim at
 every start, as the console's own app updater would, and adds a `netdb`
 pod on the same reviewed upstream `postgres` digest. Only Network reaches
 it, with a password from the credentials Secret's `network` key. Network
 11 copies MongoDB into PostgreSQL once and then stops reading it.
+
+Network runs `pg_dump` before each migration and for its own backups. The
+vendor image has versions 14 and 16, and `pg_dump` refuses a server newer than
+itself. An init container therefore copies `pg_dump`, `pg_restore` and `psql`
+from the database's own image, and the launcher stops if they do not match it.
+To move to another Network 11 build, see [the record](../docs/recovery.md#later-network-11-builds).
 
 Core's nginx serves each app's UI from its own disk, and Core's image holds
 Network 10's. With Network 11 on, [`network11/ui.conf`](network11/ui.conf)

@@ -4,7 +4,7 @@
 # and then starts Java against its own PostgreSQL server.
 set -euo pipefail
 packages=/data/unifi-packages
-want=11.1.61-38169-1
+want=11.1.65-38186-1
 have=$(dpkg-query -W -f '${Version}' unifi)
 if dpkg --compare-versions "$have" gt "$want"; then
     # A later vendor image bundles a newer Network. Never downgrade it.
@@ -14,8 +14,8 @@ fi
 if [[ $have != "$want" ]]; then
     cd "$packages"
     sha256sum -c --strict - <<'SUMS'
-e13e0ec75340a0bcb56b900c55663382411915c57a89449677a1e1eb11b19186  unifi-matter-controller-1.0.3.deb
-3f83b641128fac9f8ef7516ad2d42cb7d329a5b88ce7cba7689bb0fd733ba1c2  unifi-11.1.61.deb
+fd1dec8f0742710d02ade38e2d4a912332304c86923f1f4063540f464fb755a6  unifi-matter-controller-1.0.4.deb
+33b57f459134cea86f0f5771aeed8ad4a791d828bd397239cbcec0c08100137d  unifi-11.1.65.deb
 SUMS
     # The vendor dpkg hooks log through journald and policy-rc.d keeps the
     # maintainer scripts from starting services. Both are restored after.
@@ -24,13 +24,28 @@ SUMS
     printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d
     chmod 0755 /usr/sbin/policy-rc.d
     echo 'unifi unifi/has_backup boolean true' | debconf-set-selections
-    DEBIAN_FRONTEND=noninteractive dpkg -i unifi-matter-controller-1.0.3.deb unifi-11.1.61.deb >/dev/null
+    DEBIAN_FRONTEND=noninteractive dpkg -i unifi-matter-controller-1.0.4.deb unifi-11.1.65.deb >/dev/null
     rm -f /usr/sbin/policy-rc.d
     mv "$hooks"/* /etc/dpkg/dpkg.cfg.d/
     rmdir "$hooks"
     [[ $(dpkg-query -W -f '${Version}' unifi) == "$want" ]]
     cd /
 fi
+
+# Network runs pg_dump before each migration and for its own backups, and
+# pg_dump refuses a server newer than itself. The vendor image has 14 and 16.
+# postgres-client brings the database image's own version, and the image's
+# pg_wrapper picks the newest one.
+client=$(echo /postgres-client/*)
+major=${client##*/}
+[[ $major =~ ^[0-9]+$ ]] || { echo "Expected one PostgreSQL client, found: $client" >&2; exit 1; }
+[[ -e /usr/lib/postgresql/$major ]] || ln -s "$client" "/usr/lib/postgresql/$major"
+for tool in pg_dump pg_restore; do
+    [[ $($tool --version) == *" (PostgreSQL) $major."* ]] || {
+        echo "Expected $tool $major, found: $($tool --version)" >&2
+        exit 1
+    }
+done
 
 cd /usr/lib/unifi
 set -a

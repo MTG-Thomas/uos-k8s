@@ -388,3 +388,36 @@ carried. `talos_check.py --configured` passed with 8 pods and 7 claims,
 and `site_manager_check.py` passed. Infra pins the scheduled checkpoint to
 a tool that copies `netdb`; its first run, `20261221T061234Z`, was 540 s
 offline.
+
+### Later Network 11 builds
+
+Pin a build in `lab/network11/network.sh`, `tools/network11.py` and
+`talos_check.NETWORK11` together. Read the new package's `Depends` line first:
+it names an exact `unifi-matter-controller` version. Then, on a restored copy
+and afterwards live:
+
+1. `network11.py prepare` copies the new packages beside the old ones while
+   the console runs.
+2. Take an online checkpoint.
+3. Move the release to the new chart. Only Network restarts. It installs the
+   packages, dumps its database, migrates it and deletes the dump.
+
+If Network stops before the migration, revert the release and **delete the
+Network pod**. Kubernetes does not replace an unready StatefulSet pod by
+itself.
+
+After a completed migration the older build refuses to start ("Downgrade is
+not supported"). For 11.1.65 to 11.1.61 only, whose schema differs in one
+widened column, this way back worked on the copy and lost no data: revert the
+release, then set `migrated_version` in `db_migrator.schema_info` and
+`/data/unifi/data/db_migrator/version` (no newline) to `11.1.61`. Compare the
+schemas first for any other pair, or restore a checkpoint.
+
+**11.1.61 to 11.1.65, rehearsed on 2026-12-23** from `20261223T195814Z`:
+
+| Step | Result |
+| --- | --- |
+| First try, packages only | Stopped before migrating. 11.1.65 dumps the database first, and the vendor image's `pg_dump` 16 refuses PostgreSQL 19. Nothing had changed. After two tries it also asks Core to roll the app back, which Core answered with 404. |
+| Revert | 11.1.61 served again with the same schema and settings, once the pod was deleted |
+| With the database's own client tools (chart 0.9.1) | Migrated and served. Two new steps ran: `dynamic_dns.server` widened from 255 to 1024 characters, and stale device commands deleted. Settings, sites, admins and every other configuration table kept their row counts, apart from the log of offline periods. `talos_check.py --configured` passed. |
+| Back to 11.1.61 after that | Refused, then served with the same data once the recorded version was reset |

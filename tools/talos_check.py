@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -17,13 +18,16 @@ REPO = os.environ.get("UOS_IMAGE_REPOSITORY", "registry.example.org/uos-lab-serv
 ROLES = {name.removeprefix("split-") for name in check.SPLIT.workloads}
 # Network 11's own PostgreSQL, present only with chart mode network11.
 NETDB = "netdb"
-NETWORK11 = "11.1.61"
+NETWORK11 = "11.1.65"
+# Copies pg_dump and pg_restore of NETDB's version into the Network pod.
+PG_CLIENT = "postgres-client"
 # unifi-directory, a second container in the identity pod with chart mode directory.
 DIRECTORY = "directory"
 UNAUTHORIZED = "CODE_DIRECTORY_U_UNAUTHORIZED"
 # The chart's database.image and network11.postgresImage: upstream PostgreSQL
 # for Core and Identity in place of the vendor's 14, and for Network 11. Only
-# db and netdb may run it, and only at this reviewed digest.
+# db and netdb may run it, and Network's init container that copies its client
+# tools, and only at this reviewed digest.
 POSTGRES = os.environ.get(
     "UOS_POSTGRES_IMAGE",
     "docker.io/library/postgres@sha256:f8f9045d6c44914ba11f543c384de341695e210d2af440c6b82a409de20a80c6",
@@ -68,10 +72,11 @@ def verify_pod(pod, workers):
         "Unexpected host or service account",
     )
     names = [c["name"] for c in spec["containers"]]
+    init = {"core": (["wait-for-db"],), "identity": (["wait-for-db"],), "network": ([], [PG_CLIENT])}
     require(
         (names == [role] or role == "identity" and names == [role, DIRECTORY])
         and [c["name"] for c in spec.get("initContainers", [])]
-        == (["wait-for-db"] if role in {"core", "identity"} else []),
+        in init.get(role, ([],)),
         "Unexpected container",
     )
     image = REPO + "@" + check.PIN["manifest"]
@@ -80,7 +85,10 @@ def verify_pod(pod, workers):
     require(
         (main == image and role != NETDB or upstream)
         and all(c["image"] == image for c in spec["containers"][1:])
-        and all(c["image"] == image for c in spec.get("initContainers", [])),
+        and all(
+            c["image"] == (POSTGRES if c["name"] == PG_CLIENT else image)
+            for c in spec.get("initContainers", [])
+        ),
         "Unexpected image",
     )
     containers = {c["name"]: c for c in status.get("containerStatuses", [])}
@@ -152,6 +160,13 @@ def verify_network11(execute):
         "jq -er '.meta | select(.db_connected) | .server_version'",
     ).strip()
     talos.require(version == NETWORK11, "Network 11 is not serving")
+    # pg_dump refuses a newer server, and Network needs it before a migration.
+    client = execute("network", "pg_dump --version; pg_restore --version")
+    server = execute(NETDB, "echo $PG_MAJOR").strip()
+    talos.require(
+        server and re.findall(r"\(PostgreSQL\) (\d+)\.", client) == [server] * 2,
+        "Network's PostgreSQL tools do not match its database",
+    )
     tables = execute(
         NETDB,
         "runuser -u postgres -- psql -XAtq -d unifi-network -c "

@@ -467,6 +467,27 @@ class Network11Test(unittest.TestCase):
         self.assertEqual(rule["to"][0]["podSelector"]["matchLabels"][COMPONENT], "netdb")
         self.assertEqual(self.on["Service", "netdb"]["spec"]["clusterIP"], "None")
 
+    def test_network_gets_the_databases_own_client(self):
+        def pod(objects):
+            return objects["StatefulSet", "network"]["spec"]["template"]["spec"]
+
+        # pg_dump refuses a newer server: Network 11.1.65 then stops before
+        # its migration (seen on a restored copy, 2026-12-23).
+        (client,) = pod(self.on)["initContainers"]
+        self.assertEqual(client["name"], "postgres-client")
+        self.assertEqual(client["image"], PG)
+        self.assertTrue(client["securityContext"]["runAsNonRoot"])
+        self.assertEqual(client["volumeMounts"], [{"name": "postgres-client", "mountPath": "/client"}])
+        (app,) = pod(self.on)["containers"]
+        self.assertIn(
+            {"name": "postgres-client", "mountPath": "/postgres-client", "readOnly": True},
+            app["volumeMounts"],
+        )
+        self.assertNotIn("initContainers", pod(self.off))
+        script = (LAB / "network11/network.sh").read_text(encoding="utf-8")
+        self.assertLess(script.index("dpkg -i"), script.index("client=$(echo /postgres-client/*)"))
+        self.assertLess(script.index("Expected $tool $major"), script.index("exec setpriv"))
+
     def test_password_only_as_a_file(self):
         pod = self.on["StatefulSet", "netdb"]["spec"]["template"]["spec"]
         (db,) = pod["containers"]
@@ -699,6 +720,47 @@ class Network11ToolsTest(unittest.TestCase):
         for image in (vendor, PG):
             with self.assertRaises(RuntimeError):
                 talos_check.verify_pod(pod(image), {"w"})
+
+    def test_network_may_run_only_the_reviewed_client(self):
+        from tools import talos_check
+
+        vendor = talos_check.REPO + "@" + talos_check.check.PIN["manifest"]
+
+        def pod(*init):
+            return {
+                "metadata": {"name": "split-network-0", "uid": "u", "labels": {COMPONENT: "network"}},
+                "spec": {
+                    "nodeName": "w", "automountServiceAccountToken": False,
+                    "containers": [{"name": "network", "image": vendor}],
+                    "initContainers": [{"name": n, "image": i} for n, i in init],
+                    "volumes": [{"persistentVolumeClaim": {"claimName": "state-split-network-0"}}],
+                },
+                "status": {"podIP": "10.0.0.3", "containerStatuses": [
+                    {"name": "network", "ready": True, "imageID": vendor, "containerID": "c"}]},
+            }
+
+        client = ("postgres-client", talos_check.POSTGRES)
+        for init in ((), (client,)):
+            self.assertEqual(talos_check.verify_pod(pod(*init), {"w"})[0], "network")
+        for init in (("postgres-client", PG),), (("other", vendor),), (client, client):
+            with self.assertRaises(RuntimeError):
+                talos_check.verify_pod(pod(*init), {"w"})
+
+    def test_network11_check_needs_matching_client_tools(self):
+        from tools import talos_check
+
+        def run(client, tables="89"):
+            def execute(role, script, container=None):
+                if "pg_dump --version" in script:
+                    return "".join(f"{t} (PostgreSQL) {client} (Debian)\n" for t in ("pg_dump", "pg_restore"))
+                if "PG_MAJOR" in script:
+                    return "19\n"
+                return talos_check.NETWORK11 if role == "network" else tables
+            return talos_check.verify_network11(execute)
+
+        with self.assertRaisesRegex(RuntimeError, "do not match"):
+            run("16.16")
+        run("19.0")
 
     def test_tool_pins_the_launcher_version_and_packages(self):
         from tools import network11, talos_check
