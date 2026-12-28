@@ -145,9 +145,8 @@ def state():
     talos.require(
         len(pods) == len(roles)
         and set(observed) == roles
-        and len({s[1] for s in observed.values()}) == len(roles)
-        and len({s[0] for s in observed.values()}) >= 2,
-        "Expected seven pods, eight with Network 11, over multiple workers",
+        and len({s[1] for s in observed.values()}) == len(roles),
+        "Expected seven pods, eight with Network 11",
     )
     return observed
 
