@@ -24,6 +24,7 @@ spec:
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
+      {{- include "direct.dns" . | nindent 6 }}
       terminationGracePeriodSeconds: 180
       securityContext:
         seccompProfile: {type: RuntimeDefault}

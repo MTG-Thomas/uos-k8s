@@ -31,6 +31,18 @@ periodSeconds: {{ .period | default (dig "periodSeconds" 15 $p) }}
 failureThreshold: {{ dig "failureThreshold" 8 $p }}
 {{- end }}
 
+{{- /*
+A lost DNS packet costs the resolver's timeout, 5 seconds by default. The
+bridge allows 5 seconds for a whole connection, so one lost lookup failed the
+request. Retry after 1 second and leave time to connect.
+*/}}
+{{- define "direct.dns" -}}
+dnsConfig:
+  options:
+    - {name: timeout, value: "1"}
+    - {name: attempts, value: "3"}
+{{- end }}
+
 {{- define "direct.resources" -}}
 {{- $r := index (.root.Values.resources | default dict) .component | default dict -}}
 resources:

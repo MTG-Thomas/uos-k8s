@@ -30,6 +30,7 @@ spec:
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
+      {{- include "direct.dns" $ | nindent 6 }}
       {{- if and (eq $component "core") $.Values.siteManagerMqttIPv4 }}
       hostAliases:
         {{- range $.Values.siteManagerMqttIPv4 }}

@@ -94,6 +94,21 @@ class SplitTest(unittest.TestCase):
             for limit in __import__("re").findall(r"--max-time (\d+)", (LAB / script).read_text()):
                 self.assertGreaterEqual(int(limit), 10, script)
 
+    def test_a_lost_lookup_leaves_time_to_connect(self):
+        dial = re.search(r"async def dial.*?\n        (\d+),\n    \)", (LAB / "split/bridge.py").read_text(), re.S)
+        rendered = render(
+            "split", LAB, "--set", "network11.enabled=true",
+            "--set-string", f"network11.postgresImage={PG}",
+        )
+        self.assertEqual(rendered.returncode, 0, rendered.stderr)
+        pods = {d["metadata"]["name"]: d["spec"]["template"]["spec"] for d in yaml.safe_load_all(rendered.stdout)
+                if d and d["kind"] == "StatefulSet"}
+        self.assertEqual(set(pods), {f"test-{role}" for role in ROLES | {"netdb"}})
+        for name, pod in pods.items():
+            options = {o["name"]: int(o["value"]) for o in pod["dnsConfig"]["options"]}
+            self.assertGreaterEqual(options["attempts"], 2, name)
+            self.assertLess(options["timeout"] * options["attempts"], int(dial[1]), name)
+
     def test_layout_and_projections(self):
         locked = json.loads((ROOT / "charts/uos/release.json").read_text())
         self.assertNotEqual(render("typo").returncode, 0)

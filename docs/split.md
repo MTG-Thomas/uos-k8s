@@ -42,6 +42,8 @@ Network's bridge also refreshes two vendor caches every second: Core's internal 
 
 The D-Bus adapter in Core now checks actual HTTP responses behind the loopback listeners before reporting Identity or Network active. Network readiness checks Identity directly because Java calls ULP independently. The initial split returned healthy Core and Network responses while Java logged ULP connection failures. A dedicated route and probe cover this dependency.
 
+Each new bridge connection looks up its peer by name and has 5 seconds to finish, TLS included. The resolver's default wait for a lost DNS packet is also 5 seconds, so one lost lookup used to fail the request. The pods retry after 1 second, up to three tries. Keep the DNS servers close to the console all the same: a DNS server across a site link lost 0.7% of lookups in one measurement, and about 1 in 50 console requests failed.
+
 ## Reproduce in a new namespace
 
 Use the [kind guide](kind.md) through the verified image import. Skip its grouped credentials and install section. The following expects the existing dedicated node and its preloaded image, the matching Docker image and an unused namespace. It creates independent lab credentials entirely offline and sends them to the Kubernetes API. Keep tracing disabled. Do not print or save the generated JSON.
