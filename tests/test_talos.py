@@ -127,6 +127,53 @@ class TalosTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             talos_check.verify_pod(pod, {"worker"})
 
+    def test_one_copy_is_enough_only_when_asked(self):
+        nodes = {
+            "items": [
+                {"metadata": {"name": n, "labels": {talos.ZONE: z}}}
+                for n, z in (("a", "east"), ("b", "west"), ("c", "west"))
+            ]
+        }
+
+        def ok(robustness, running, copies):
+            volume = {
+                "status": {
+                    "state": "attached",
+                    "currentNodeID": "a",
+                    "robustness": robustness,
+                },
+                "spec": {"numberOfReplicas": 2},
+            }
+            replicas = {
+                "items": [
+                    {
+                        "spec": {"volumeName": "v", "nodeID": n},
+                        "status": {"currentState": "running"},
+                    }
+                    for n in running
+                ]
+            }
+            seen = {"nodes": nodes, "volumes.longhorn.io": volume}
+            clock = iter((0, 0, 301))
+            with (
+                patch.object(talos, "get", lambda kind, *_: seen.get(kind, replicas)),
+                patch.object(talos.time, "monotonic", lambda: next(clock)),
+                patch.object(talos.time, "sleep"),
+            ):
+                try:
+                    talos.verify_volume("v", "a", copies)
+                except RuntimeError:
+                    return False
+            return True
+
+        self.assertTrue(ok("healthy", "ab", 2))
+        self.assertTrue(ok("healthy", "ab", 1))
+        self.assertTrue(ok("degraded", "a", 1))
+        self.assertFalse(ok("degraded", "a", 2))
+        self.assertFalse(ok("degraded", "", 1))
+        self.assertFalse(ok("faulted", "a", 1))
+        self.assertFalse(ok("healthy", "bc", 2))
+
     def test_wrong_cluster(self):
         with (
             patch.object(talos, "get", return_value={"metadata": {"uid": "other"}}),

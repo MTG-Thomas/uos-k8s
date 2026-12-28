@@ -294,7 +294,9 @@ time.sleep(850)
 """
 
 
-def verify_volume(handle, node):
+def verify_volume(handle, node, copies=2):
+    """Two healthy copies in two zones. One is enough while a storage worker is away."""
+    state = {1: ("healthy", "degraded"), 2: ("healthy",)}[copies]
     zones = {
         n["metadata"]["name"]: n["metadata"]["labels"].get(ZONE)
         for n in get("nodes")["items"]
@@ -316,16 +318,16 @@ def verify_volume(handle, node):
         if (
             status.get("state") == "attached"
             and status.get("currentNodeID") == node
-            and status.get("robustness") == "healthy"
+            and status.get("robustness") in state
             and vol["spec"]["numberOfReplicas"] == 2
-            and len(running) == 2
+            and len(running) in range(copies, 3)
             and all(zones.get(r) for r in running)
-            and len({zones[r] for r in running}) == 2
+            and len({zones[r] for r in running}) == len(running)
         ):
             print(
                 handle,
                 node,
-                "healthy",
+                status["robustness"],
                 sorted((r, zones[r]) for r in running),
                 flush=True,
             )

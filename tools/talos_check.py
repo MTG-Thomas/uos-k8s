@@ -223,6 +223,11 @@ def main():
         default=talos.NS,
         help="Check a restored copy instead of the console.",
     )
+    parser.add_argument(
+        "--one-copy",
+        action="store_true",
+        help="Accept volumes with one running copy, after moving off a dead worker.",
+    )
     args = parser.parse_args()
     talos.NS = args.namespace
     talos.target()
@@ -238,7 +243,7 @@ def main():
         meta = pvc["metadata"]
         handle = talos.binding(meta["name"], meta["uid"])
         role = meta["name"].removeprefix("state-split-").removesuffix("-0")
-        talos.verify_volume(handle, before[role][0])
+        talos.verify_volume(handle, before[role][0], 1 if args.one_copy else 2)
     for role in sorted(before):
         execute(role, "! grep -x systemd /proc/[0-9]*/comm 2>/dev/null")
     check.verify_mongo(execute)
