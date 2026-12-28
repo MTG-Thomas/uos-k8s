@@ -1,9 +1,11 @@
 """The five bridges share a connection contract, never a network or data volume."""
 
+import asyncio
 import json
 from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
@@ -95,7 +97,6 @@ class SplitTest(unittest.TestCase):
                 self.assertGreaterEqual(int(limit), 10, script)
 
     def test_a_lost_lookup_leaves_time_to_connect(self):
-        dial = re.search(r"async def dial.*?\n        (\d+),\n    \)", (LAB / "split/bridge.py").read_text(), re.S)
         rendered = render(
             "split", LAB, "--set", "network11.enabled=true",
             "--set-string", f"network11.postgresImage={PG}",
@@ -107,7 +108,27 @@ class SplitTest(unittest.TestCase):
         for name, pod in pods.items():
             options = {o["name"]: int(o["value"]) for o in pod["dnsConfig"]["options"]}
             self.assertGreaterEqual(options["attempts"], 2, name)
-            self.assertLess(options["timeout"] * options["attempts"], int(dial[1]), name)
+            self.assertLess(options["timeout"] * options["attempts"], bridge.DIAL - bridge.CONNECT, name)
+
+    def test_one_worker_and_priority_reach_every_role(self):
+        roles = ROLES | {"netdb"}
+        rendered = render(
+            "split", LAB, "--set", "network11.enabled=true",
+            "--set", "priorityClassName=console",
+            "--set", ",".join(f"preferredNodes.{role}=worker-1" for role in sorted(roles)),
+            "--set-string", f"network11.postgresImage={PG}",
+        )
+        self.assertEqual(rendered.returncode, 0, rendered.stderr)
+        pods = {d["metadata"]["name"].removeprefix("test-"): d["spec"]["template"]["spec"]
+                for d in yaml.safe_load_all(rendered.stdout) if d and d["kind"] == "StatefulSet"}
+        self.assertEqual(set(pods), roles)
+        for role, pod in pods.items():
+            self.assertEqual(pod["priorityClassName"], "console", role)
+            self.assertNotIn("topologySpreadConstraints", pod, role)
+            affinity = pod["affinity"]["nodeAffinity"]
+            self.assertEqual(set(affinity), {"preferredDuringSchedulingIgnoredDuringExecution"}, role)
+        for role in ROLES:
+            self.assertNotIn("priorityClassName", self.objects["StatefulSet", role]["spec"]["template"]["spec"])
 
     def test_layout_and_projections(self):
         locked = json.loads((ROOT / "charts/uos/release.json").read_text())
@@ -395,6 +416,81 @@ class BridgeTest(unittest.TestCase):
                 bridge.validate("jwks", sample)
         with self.assertRaises(ValueError):
             bridge.validate("ca", b"-----BEGIN PRIVATE KEY-----")
+
+
+class DialTest(unittest.IsolatedAsyncioTestCase):
+    """Opening a connection survives a lost lookup or a short gap."""
+
+    def setUp(self):
+        for state in (bridge.ADDRESSES, bridge.LOOKUPS, bridge.REPORTED):
+            state.clear()
+        self.lookups, self.dialed = [], []
+        patches = [
+            patch.object(bridge, "PAUSES", (0, 0, None)),
+            patch.object(bridge.asyncio, "open_connection", self.connect),
+        ]
+        for item in patches:
+            item.start()
+            self.addCleanup(item.stop)
+
+    async def asyncSetUp(self):
+        patch.object(asyncio.get_running_loop(), "getaddrinfo", self.resolve).start()
+        self.addCleanup(patch.stopall)
+
+    async def resolve(self, host, port, **_):
+        answer = self.lookups.pop(0)
+        if answer is None:
+            await asyncio.sleep(3600)
+        if isinstance(answer, Exception):
+            raise answer
+        return [(2, 1, 6, "", (answer, port))]
+
+    async def connect(self, ip, port, ssl, server_hostname):
+        self.dialed.append((ip, server_hostname))
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def dial(self):
+        return bridge.dial("ctx", "test", "core", 443)
+
+    async def test_failed_lookup_reuses_the_last_working_address(self):
+        self.lookups = ["10.0.0.1", socket.gaierror(-3, "try again")]
+        self.answers = ["first", "second"]
+        self.assertEqual([await self.dial(), await self.dial()], ["first", "second"])
+        self.assertEqual(self.dialed, [("10.0.0.1", "core.uos")] * 2)
+
+    async def test_hung_lookup_reuses_the_last_working_address(self):
+        self.lookups, self.answers = ["10.0.0.1", None], ["first", "second"]
+        await self.dial()
+        with patch.object(bridge, "LOOKUP", 0.01):
+            self.assertEqual(await self.dial(), "second")
+        self.assertEqual(len(bridge.LOOKUPS), 1)  # Later calls share the hung one.
+
+    async def test_moved_peer_is_found_again(self):
+        self.lookups = ["10.0.0.1", "10.0.0.2"]
+        self.answers = [ConnectionRefusedError(), "moved"]
+        self.assertEqual(await self.dial(), "moved")
+        self.assertEqual(bridge.ADDRESSES, {"test-core": "10.0.0.2"})
+
+    async def test_an_address_that_never_worked_is_not_kept(self):
+        self.lookups, self.answers = ["10.0.0.9"] * 3, [ConnectionRefusedError()] * 3
+        with patch("builtins.print") as log, self.assertRaises(ConnectionRefusedError):
+            await self.dial()
+        self.assertEqual((len(self.dialed), bridge.ADDRESSES), (3, {}))
+        log.assert_called_once_with("Bridge cannot reach", "core", "ConnectionRefusedError", flush=True)
+
+    async def test_the_whole_attempt_has_one_limit(self):
+        self.lookups = [None]
+        with patch.object(bridge, "DIAL", 0.02), patch("builtins.print"), self.assertRaises(TimeoutError):
+            await self.dial()
+
+    def test_limits_fit_the_callers(self):
+        self.assertLess(bridge.LOOKUP + bridge.CONNECT, bridge.DIAL)
+        for script in ("core/ready.sh", "identity/ready.sh", "network/ready.sh"):
+            for limit in re.findall(r"--max-time (\d+)", (LAB / script).read_text()):
+                self.assertGreater(int(limit), bridge.DIAL, script)
 
 
 PG = "docker.io/library/postgres@sha256:" + "f" * 64

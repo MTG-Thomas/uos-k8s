@@ -42,7 +42,17 @@ Network's bridge also refreshes two vendor caches every second: Core's internal 
 
 The D-Bus adapter in Core now checks actual HTTP responses behind the loopback listeners before reporting Identity or Network active. Network readiness checks Identity directly because Java calls ULP independently. The initial split returned healthy Core and Network responses while Java logged ULP connection failures. A dedicated route and probe cover this dependency.
 
-Each new bridge connection looks up its peer by name and has 5 seconds to finish, TLS included. The resolver's default wait for a lost DNS packet is also 5 seconds, so one lost lookup used to fail the request. The pods retry after 1 second, up to three tries. Keep the DNS servers close to the console all the same: a DNS server across a site link lost 0.7% of lookups in one measurement, and about 1 in 50 console requests failed.
+Each new bridge connection looks up its peer by name. Opening one may take up to 8 seconds in total:
+
+- The resolver retries a lost DNS packet after 1 second. Its default is 5 seconds.
+- If DNS fails or stays silent for 1.5 seconds, the bridge reuses the last address that worked. TLS still requires the peer's own certificate, so a pod that has since taken that address never receives a request.
+- A connection that does not open is tried up to three times. Nothing has been sent yet, so no request repeats. A connection that breaks later still ends in EOF, and its caller decides.
+
+When every try fails, the pod logs `Bridge cannot reach <role> <error>`, at most once a minute per peer.
+
+## Placement
+
+Each role is a singleton and the console needs nearly all of them. Spreading them over workers therefore adds ways to fail and no redundancy. Set `preferredNodes` to the same worker for every role, with room for all of their requests. The preference is soft, so the roles still start elsewhere when that worker is gone. `priorityClassName` names an existing PriorityClass so that a worker short of memory evicts other pods first.
 
 ## Reproduce in a new namespace
 

@@ -6,7 +6,12 @@ layout: grouped
 # Use only current broker addresses verified for TLS and allowed on TCP 8883.
 siteManagerMqttIPv4: []
 # Optional component -> preferred kubernetes.io/hostname. Does not pin a pod.
+# Each role is a singleton and the console needs nearly all of them, so spreading
+# them adds failures, not redundancy. Name one worker with room for all of them.
 preferredNodes: {}
+# Optional existing PriorityClass. Under memory pressure a node evicts lower
+# priorities first. The chart does not create it.
+priorityClassName: ""
 # All expressions must match. The Talos lab excludes CI and control-plane nodes.
 requiredNodeExpressions: []
 spreadAcrossHosts: false

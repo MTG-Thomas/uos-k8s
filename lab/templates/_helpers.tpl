@@ -32,8 +32,8 @@ failureThreshold: {{ dig "failureThreshold" 8 $p }}
 {{- end }}
 
 {{- /*
-A lost DNS packet costs the resolver's timeout, 5 seconds by default. The
-bridge allows 5 seconds for a whole connection, so one lost lookup failed the
+A lost DNS packet costs the resolver's timeout, 5 seconds by default. That
+once used up a bridge connection's whole limit, so one lost lookup failed the
 request. Retry after 1 second and leave time to connect.
 */}}
 {{- define "direct.dns" -}}

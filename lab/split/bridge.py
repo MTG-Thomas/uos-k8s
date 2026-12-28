@@ -11,6 +11,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import time
 
 LOCAL = "127.0.0.1"
 RPC = Path("/run/ulp-go/jsonrpc.sock")
@@ -98,13 +99,63 @@ def status_of(datagram):
     return status
 
 
+# Limits for opening one connection, in seconds. Nothing is sent before it opens,
+# so opening again never repeats a request. Callers allow 10 seconds or more.
+LOOKUP, CONNECT, DIAL = 1.5, 4, 8
+PAUSES = (0.2, 0.5, None)
+ADDRESSES, LOOKUPS, REPORTED = {}, {}, {}
+
+
+async def address(host, port):
+    """Look a peer up, or reuse the last address that worked while DNS fails.
+
+    A reused address may belong to another pod by now. TLS still requires the
+    peer's own certificate, so the wrong pod never receives a request.
+    """
+    if host not in LOOKUPS:  # Share one lookup, which holds a thread, per peer.
+        loop = asyncio.get_running_loop()
+        task = loop.create_task(loop.getaddrinfo(host, port, type=socket.SOCK_STREAM))
+        LOOKUPS[host] = task
+
+        def done(task):
+            LOOKUPS.pop(host, None)
+            if not task.cancelled():
+                task.exception()
+
+        task.add_done_callback(done)
+    try:
+        async with asyncio.timeout(LOOKUP if host in ADDRESSES else None):
+            found = await asyncio.shield(LOOKUPS[host])
+        return found[0][4][0]
+    except OSError:
+        if host not in ADDRESSES:
+            raise
+        return ADDRESSES[host]
+
+
 async def dial(ctx, release, role, port):
-    return await asyncio.wait_for(
-        asyncio.open_connection(
-            f"{release}-{role}", port, ssl=ctx, server_hostname=role + ".uos"
-        ),
-        5,
-    )
+    host = f"{release}-{role}"
+    try:
+        async with asyncio.timeout(DIAL):
+            for pause in PAUSES:
+                try:
+                    ip = await address(host, port)
+                    async with asyncio.timeout(CONNECT):
+                        streams = await asyncio.open_connection(
+                            ip, port, ssl=ctx, server_hostname=role + ".uos"
+                        )
+                    ADDRESSES[host] = ip
+                    return streams
+                except OSError:
+                    if pause is None:
+                        raise
+                await asyncio.sleep(pause)
+    except OSError as error:
+        now = time.monotonic()
+        if now - REPORTED.get(host, -60) >= 60:
+            REPORTED[host] = now
+            print("Bridge cannot reach", role, type(error).__name__, flush=True)
+        raise
 
 
 async def synchronize(connect, name, ready):
