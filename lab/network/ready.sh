@@ -18,9 +18,11 @@ curl -fsS --max-time 10 http://127.0.0.1:8081/status |
 confirmed=${XDG_RUNTIME_DIR:-/run}/uos-network-setup
 state=$(curl -kfsS --max-time 10 https://127.0.0.1/api/system |
     jq -er 'if has("deviceErrorCode") and .deviceErrorCode == null and
-        (.deviceState != "setup" or (has("isSetup") | not) or .isSetup == true)
+        ((.deviceState | . != "setup" and . != "updateAvailable") or
+            (has("isSetup") | not) or .isSetup == true)
         then .deviceState else "invalid" end')
-if [[ $state != setup && -d $confirmed ]]; then
+# An enrolled console reports updateAvailable in place of setup.
+if [[ $state != setup && $state != updateAvailable && -d $confirmed ]]; then
     rmdir -- "$confirmed"
 fi
 proxy=$(curl -ksS --max-time 10 -w '\n%{http_code}' https://127.0.0.1/proxy/network/status)
@@ -31,7 +33,7 @@ case "$state:$status" in
         # An HTML fallback can return 200 before Core registers Network.
         jq -e '.meta | .rc == "ok" and (.uuid | type == "string" and length > 0)' <<<"$body" >/dev/null
         ;;
-    setup:401)
+    setup:401|updateAvailable:401)
         # Never cache the auth response or any service health result.
         jq -e '(.error.code | tostring) == "401" and .error.message == "Unauthorized"' <<<"$body" >/dev/null
         if [[ ! -d $confirmed ]]; then

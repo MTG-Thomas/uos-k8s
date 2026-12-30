@@ -47,7 +47,7 @@ def snapshot(execute=shell, *, configured=False, legacy=True):
         # The Network probe separately verifies the protected proxy response.
         console = r"""
         curl -kfsS --max-time 3 https://127.0.0.1/api/system |
-          jq -e '.deviceState == "setup" and .deviceErrorCode == null' >/dev/null
+          jq -e '(.deviceState == "setup" or .deviceState == "updateAvailable") and .deviceErrorCode == null' >/dev/null
         curl -fsS --max-time 3 http://127.0.0.1:11081/api/system |
           jq -e '.isSetup == true' >/dev/null
         """
