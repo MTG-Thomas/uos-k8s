@@ -72,6 +72,12 @@ network11:
   enabled: false
   # Upstream PostgreSQL by digest, for example docker.io/library/postgres@sha256:...
   postgresImage: ""
+  # Opt-in STUN relay for devices that cannot reach this pod over UDP. Devices
+  # use deviceHost on UDP 3478. Network asks relayHost:relayPort over HTTP to
+  # wake a device, which needs an egress policy. The keys are undocumented:
+  # check them again after each Network update. Example:
+  #   {deviceHost: stun.example.com, relayHost: 10.0.0.4, relayPort: 80}
+  stun: {}
 # Opt-in unifi-directory, which the appliance runs beside Identity. It backs
 # Admins & Users > Directory (LDAP, Active Directory, Entra ID and Google
 # Workspace sync) and the console's SSO and SCIM endpoints. Needs database.image

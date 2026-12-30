@@ -13,6 +13,42 @@
           "pattern": "^(0|10|127|169\\.254|172\\.(1[6-9]|2[0-9]|3[01])|192\\.168|100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])|22[4-9]|2[3-5][0-9])\\."
         }
       }
+    },
+    "network11": {
+      "type": "object",
+      "properties": {
+        "stun": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "deviceHost": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$"
+            },
+            "relayHost": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$"
+            },
+            "relayPort": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            }
+          },
+          "anyOf": [
+            {
+              "maxProperties": 0
+            },
+            {
+              "required": [
+                "deviceHost",
+                "relayHost",
+                "relayPort"
+              ]
+            }
+          ]
+        }
+      }
     }
   }
 }

@@ -58,6 +58,13 @@ install -d -o unifi -g unifi -m 0750 /run/unifi /var/lib/unifi \
 # and stamps db_migrator/version when the copy into PostgreSQL is complete.
 props="$UNIFI_DATA_DIR/system.properties"
 [[ -f "$props" && ! -L "$props" ]] || { echo "Expected the retained Network properties" >&2; exit 1; }
+# Devices elsewhere can use an outside STUN relay: Network gives them its name
+# and asks it over HTTP to reach a device. Network reads these keys only here.
+sed -i -e '/^stun\./d' -e '$a\' "$props"
+if [[ -n ${STUN_DEVICE_HOST:-} ]]; then
+    printf '%s\n' stun.type=ubic "stun.ubic.device_host=$STUN_DEVICE_HOST" \
+        "stun.ubic.host=$STUN_RELAY_HOST" "stun.ubic.port=$STUN_RELAY_PORT" >> "$props"
+fi
 migrated=false
 [[ -s "$UNIFI_DATA_DIR/db_migrator/version" ]] && migrated=true
 

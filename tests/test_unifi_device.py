@@ -4,6 +4,7 @@ import socket
 import struct
 import tempfile
 import threading
+import time
 import unittest
 
 try:
@@ -186,6 +187,33 @@ class StunTests(unittest.TestCase):
             server.close()
         self.assertEqual(address, "203.0.113.9")
         self.assertEqual(seen["request"][20:], struct.pack("!HHI", 0x0003, 4, 0))
+
+    def test_push_ends_the_wait_on_the_mapped_socket(self):
+        events = []
+        device = emu.Device(emu.PROFILES["ap"], MAC, "http://127.0.0.1:1/inform", "192.0.2.10",
+                            emu.State(adopted=True), emit=events.append)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as server:
+            server.bind(("127.0.0.1", 0))
+            device.state.stun_url = f"stun://127.0.0.1:{server.getsockname()[1]}/"
+
+            def answer():
+                request, peer = server.recvfrom(2048)
+                attr = struct.pack("!HHBBH4s", 1, 8, 0, 1, peer[1], socket.inet_aton(peer[0]))
+                server.sendto(struct.pack("!HH", 0x0101, len(attr)) + request[4:20] + attr, peer)
+                server.sendto(emu.PUSH + bytes(18), peer)
+
+            thread = threading.Thread(target=answer)
+            thread.start()
+            device.stun()
+            thread.join()
+            started = time.monotonic()
+            device.wait(20)
+        self.addCleanup(device.udp.close)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(json.loads(events[-1])["event"], "push")
+        body = device.payload()
+        self.assertEqual((body["connect_request_ip"], body["connect_request_port"]),
+                         ("127.0.0.1", str(device.udp.getsockname()[1])))
 
 
 if __name__ == "__main__":

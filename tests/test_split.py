@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -613,6 +614,41 @@ class Network11Test(unittest.TestCase):
             (secret,) = [v["secret"] for v in spec["volumes"] if v["name"] == "network-auth"]
             self.assertEqual(secret["items"], [{"key": "network", "path": "password"}])
             self.assertEqual(secret["defaultMode"], 0o400)
+
+    STUN = "network11.stun.deviceHost=stun.example.com,network11.stun.relayHost=10.0.0.4"
+
+    def test_stun_relay_is_opt_in(self):
+        base = ("--set", "network11.enabled=true", "--set-string", "network11.postgresImage=" + PG)
+        out = render("split", LAB, *base, "--set", self.STUN + ",network11.stun.relayPort=80")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        (env,) = [
+            {e["name"]: e.get("value") for e in doc["spec"]["template"]["spec"]["containers"][0]["env"]}
+            for doc in yaml.safe_load_all(out.stdout)
+            if doc["kind"] == "StatefulSet" and doc["metadata"]["name"] == "test-network"
+        ]
+        self.assertEqual(
+            {k: v for k, v in env.items() if k.startswith("STUN")},
+            {"STUN_DEVICE_HOST": "stun.example.com", "STUN_RELAY_HOST": "10.0.0.4", "STUN_RELAY_PORT": "80"},
+        )
+        self.assertNotIn("STUN_DEVICE_HOST", str(self.on["StatefulSet", "network"]))
+        for bad in (self.STUN, "network11.stun.relayPort=80", "network11.stun.typo=1"):
+            self.assertNotEqual(render("split", LAB, *base, "--set", bad).returncode, 0, bad)
+
+    @unittest.skipIf(os.name == "nt", "Runs GNU sed and bash")
+    def test_stun_keys_follow_the_values(self):
+        script = (LAB / "network11/network.sh").read_text(encoding="utf-8")
+        block = script[script.index("sed -i -e '/^stun"):script.index("migrated=false")]
+        with TemporaryDirectory() as folder:
+            props = Path(folder, "system.properties")
+            props.write_text("uuid=a\nstun.type=old\nunifi.stun.port=3478")
+            on = {"STUN_DEVICE_HOST": "stun.example.com", "STUN_RELAY_HOST": "10.0.0.4", "STUN_RELAY_PORT": "80"}
+            keep = ["uuid=a", "unifi.stun.port=3478"]
+            relay = ["stun.type=ubic", "stun.ubic.device_host=stun.example.com",
+                     "stun.ubic.host=10.0.0.4", "stun.ubic.port=80"]
+            for extra, want in ((on, keep + relay), (on, keep + relay), ({}, keep)):
+                subprocess.run(["bash", "-euc", block], check=True,
+                               env={"PATH": os.environ["PATH"], "props": str(props), **extra})
+                self.assertEqual(props.read_text().splitlines(), want)
 
     def test_requires_split_and_a_pinned_database(self):
         for options in (

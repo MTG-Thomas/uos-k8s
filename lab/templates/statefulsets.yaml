@@ -294,6 +294,11 @@ spec:
             {{- include "direct.peerEnv" $peer | nindent 12 }}
             {{- if include "direct.network11" $ }}
             - {name: PGHOST, value: {{ printf "%s-netdb" $.Release.Name | quote }}}
+            {{- with $.Values.network11.stun }}
+            - {name: STUN_DEVICE_HOST, value: {{ .deviceHost | quote }}}
+            - {name: STUN_RELAY_HOST, value: {{ .relayHost | quote }}}
+            - {name: STUN_RELAY_PORT, value: {{ .relayPort | quote }}}
+            {{- end }}
             {{- end }}
           {{- end }}
           volumeMounts:
