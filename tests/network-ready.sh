@@ -63,6 +63,17 @@ check fail "$claimed" 401 '{}' wrong-body
 check fail "$claimed" 503 "$denied" unavailable
 check fail "$claimed" timeout "$denied" timeout
 check fail "${claimed/null/42}" 401 "$denied" console-error
+# An enrolled console reports a pending update in place of setup.
+pending=${claimed/setup/updateAvailable}
+check pass "$claimed" 401 "$denied" before-update
+internal=timeout check pass "$pending" 401 "$denied" update-keeps-confirmation
+internal=timeout check pass "$claimed" 401 "$denied" update-finished
+check fail "$pending" 200 "$public" update-public-access
+check fail "$pending" 401 '{}' update-wrong-body
+check fail "${pending/null/42}" 401 "$denied" update-error
+internal='{"isSetup":false}' check fail "$pending" 401 "$denied" update-unconfirmed
+check fail "${pending/\}/,\"isSetup\":false\}}" 401 "$denied" update-contradictory
+check pass "$pending" 401 "$denied" update-confirmed
 check pass "$fresh" 200 "$public" reset
 internal='{"isSetup":false}' check fail "$claimed" 401 "$denied" recheck-after-reset
 check pass "$claimed" 401 "$denied" reclaimed

@@ -24,6 +24,7 @@ jobs:
           version: v4.3.1
       - run: python -m pip install pytest==9.1.0 PyYAML==6.0.5 cryptography==49.0.0
       - run: helm lint lab
+      - run: bash tests/network-ready.sh
       - run: python -m pytest -q tests
 
   secrets:

@@ -23,14 +23,16 @@ when the owner claims the console.
 | Core state | Required response from the anonymous HTTPS probe |
 | --- | --- |
 | `notSetup` or `ready` | HTTP 200, JSON with status `ok` and a nonempty UUID |
-| `setup` | HTTP 401 with the Core unauthorized error on every check, plus internal Core `isSetup=true` on initial confirmation |
+| `setup` or `updateAvailable` | HTTP 401 with the Core unauthorized error on every check, plus internal Core `isSetup=true` on initial confirmation |
 | `settingUp`, unknown or error | Remain unready |
 
 Core's [internal feature refresh](../../docs/talos.md#core-readiness-stalls-on-2026-12-19-utc)
 calls Network back. Network checks the internal setup flag before first
 readiness on an enrolled console and keeps an empty confirmation directory
-in its private `/run`. A replacement starts clean. Leaving `setup`, reporting
-an error or returning a contradictory setup flag clears the confirmation.
+in its private `/run`. A replacement starts clean. An enrolled console reports
+`updateAvailable` in place of `setup` while an update is offered. Leaving both
+states, reporting an error or returning a contradictory setup flag clears the
+confirmation.
 Every probe still verifies current public Core state, authorization response,
 Identity, Network and its database. The configured operator check always
 reads the private flag directly.
