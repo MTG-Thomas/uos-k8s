@@ -12,6 +12,7 @@ Requires the ``cryptography`` package for AES. Everything else is stdlib.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import http.client
 import json
 import os
@@ -26,6 +27,7 @@ from urllib.parse import urlsplit
 
 DEFAULT_KEY = "ba86f2bbe107c7c57eb5f2690775c712"  # MD5("ubnt"), shared by every unadopted device
 MAGIC = b"TNBU"
+PUSH = b"\x88\x88"  # STUN message type of Network's "inform now" packet
 HEADER = struct.Struct(">4sI6sH16sII")  # magic, packet version, MAC, flags, IV, payload version, length
 ENCRYPTED, ZLIB, SNAPPY, GCM = 0x01, 0x02, 0x04, 0x08
 SECRET_HINTS = ("key", "pass", "secret", "token", "psk", "x_")
@@ -144,7 +146,8 @@ def redact(mapping: dict[str, str]) -> dict[str, str]:
     return {k: "<redacted>" if any(h in k.lower() for h in SECRET_HINTS) else v for k, v in mapping.items()}
 
 
-def stun_binding(host: str, port: int = 3478, timeout: float = 5) -> tuple[str, int]:
+def stun_binding(host: str, port: int = 3478, timeout: float = 5,
+                 sock: socket.socket | None = None) -> tuple[str, int]:
     """Send one binding request and return the mapped IPv4 address and port.
 
     UniFi Network's STUN server ignores a request without CHANGE-REQUEST,
@@ -153,11 +156,13 @@ def stun_binding(host: str, port: int = 3478, timeout: float = 5) -> tuple[str, 
     tid = os.urandom(12)
     change = struct.pack("!HHI", 0x0003, 4, 0)
     request = struct.pack("!HHI", 1, len(change), COOKIE) + tid + change
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    with contextlib.nullcontext(sock) if sock else socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.settimeout(timeout)
         sock.connect((host, port))
         sock.send(request)
         reply = sock.recv(2048)
+        while reply[:2] == PUSH:  # one may arrive first
+            reply = sock.recv(2048)
     kind, length, cookie = struct.unpack_from("!HHI", reply)
     if kind != 0x0101 or cookie != COOKIE or reply[8:20] != tid:
         raise ValueError("Unexpected STUN reply")
@@ -236,6 +241,8 @@ class Device:
         self.interval = 10
         self.locating = False
         self.counter = 0
+        self.mapped = (ip, 36424)
+        self.udp: socket.socket | None = None
 
     # --- payload -------------------------------------------------------
     def _port(self, idx: int) -> dict:
@@ -279,8 +286,8 @@ class Device:
             "uplink": "eth0", "isolated": False, "locating": self.locating,
             "discovery_response": False, "selfrun_beacon": False, "required_version": "4.0.0",
             "bootrom_version": "unknown", "board_rev": 1, "has_eth1": False, "has_speaker": False,
-            "has_fan": False, "has_temperature": False, "connect_request_ip": self.ip,
-            "connect_request_port": "36424",
+            "has_fan": False, "has_temperature": False, "connect_request_ip": self.mapped[0],
+            "connect_request_port": str(self.mapped[1]),
             "system-stats": {"cpu": "3.0", "mem": "35.0", "uptime": str(uptime)},
             "sys_stats": {"loadavg_1": "0.05", "loadavg_5": "0.04", "loadavg_15": "0.01",
                           "mem_total": 268435456, "mem_used": 94371840, "mem_buffer": 0},
@@ -404,10 +411,30 @@ class Device:
         if not target.hostname:
             return self._event("stun_skipped")
         try:
-            address, port = stun_binding(target.hostname, target.port or 3478)
+            # One socket for good: the push must come back through the same mapping.
+            self.udp = self.udp or socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            address, port = stun_binding(target.hostname, target.port or 3478, sock=self.udp)
         except (OSError, ValueError) as error:
             return self._event("stun_failed", error=str(error) or type(error).__name__)
+        self.mapped = (address, port)
         return self._event("stun", mapped=f"{address}:{port}")
+
+    def wait(self, seconds: float) -> None:
+        """Wait for the next inform, or less when Network pushes."""
+        end = time.monotonic() + seconds
+        while (left := end - time.monotonic()) > 0:
+            if not self.udp:
+                time.sleep(left)
+                return
+            self.udp.settimeout(left)
+            try:
+                if self.udp.recv(2048)[:2] == PUSH:
+                    self._event("push")
+                    return
+            except TimeoutError:
+                return
+            except OSError:  # an ICMP error, not a push
+                time.sleep(min(1, left))
 
     def _event(self, name: str, **fields) -> dict:
         event = {"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "device": self.mac,
@@ -415,7 +442,7 @@ class Device:
         self.emit(json.dumps(event, sort_keys=True))
         return event
 
-    def run(self, count: int | None = None, stun_every: int = 300) -> None:
+    def run(self, count: int | None = None, stun_every: int = 30) -> None:
         last_stun = 0.0
         sent = 0
         while count is None or sent < count:
@@ -425,7 +452,7 @@ class Device:
                 self.stun()
                 last_stun = time.time()
             if count is None or sent < count:
-                time.sleep(self.interval)
+                self.wait(self.interval)
 
 
 def main(argv=None) -> int:
@@ -439,7 +466,7 @@ def main(argv=None) -> int:
     parser.add_argument("--model", help="Override the profile's model code")
     parser.add_argument("--firmware", help="Override the profile's firmware version")
     parser.add_argument("--count", type=int, help="Stop after this many informs")
-    parser.add_argument("--stun-every", type=int, default=300, help="Seconds between STUN checks")
+    parser.add_argument("--stun-every", type=int, default=30, help="Seconds between STUN checks")
     args = parser.parse_args(argv)
     if not mac_bytes(args.mac)[0] & 0x02:
         parser.error("Use a locally administered MAC so the emulator cannot collide with hardware")
