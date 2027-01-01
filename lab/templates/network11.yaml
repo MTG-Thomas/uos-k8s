@@ -58,13 +58,7 @@ spec:
         - name: netdb
           image: {{ .Values.network11.postgresImage | quote }}
           imagePullPolicy: IfNotPresent
-          {{- $r := index (.Values.resources | default dict) "netdb" | default dict }}
-          resources:
-            requests:
-              cpu: {{ dig "requests" "cpu" "100m" $r | quote }}
-              memory: {{ dig "requests" "memory" "256Mi" $r | quote }}
-            limits:
-              memory: {{ dig "limits" "memory" "2Gi" $r | quote }}
+          {{- include "direct.resources" (dict "root" . "component" "netdb") | nindent 10 }}
           command: ["/bin/bash", "/lab/netdb.sh"]
           lifecycle:
             preStop:

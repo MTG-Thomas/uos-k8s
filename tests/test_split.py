@@ -41,16 +41,24 @@ def render(layout, chart=LAB, *options):
     )
 
 
+def split_objects(*options):
+    """Index a successful split render by kind and release-relative name."""
+    rendered = render("split", LAB, *options)
+    if rendered.returncode:
+        raise RuntimeError(rendered.stderr)
+    objects = {}
+    for doc in yaml.safe_load_all(rendered.stdout):
+        key = doc["kind"], doc["metadata"]["name"].removeprefix("test-")
+        if key in objects:
+            raise ValueError(f"Duplicate split resource: {key}")
+        objects[key] = doc
+    return objects
+
+
 class SplitTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        rendered = render("split")
-        if rendered.returncode:
-            raise RuntimeError(rendered.stderr)
-        cls.objects = {
-            (doc["kind"], doc["metadata"]["name"].removeprefix("test-")): doc
-            for doc in yaml.safe_load_all(rendered.stdout)
-        }
+        cls.objects = split_objects()
 
     def test_network_gets_more_memory_and_others_keep_defaults(self):
         for role in ROLES:
@@ -62,11 +70,9 @@ class SplitTest(unittest.TestCase):
                 "identity": {"requests": {"cpu": "250m", "memory": "256Mi"}, "limits": {"memory": "2Gi"}},
             }.get(role, {"requests": {"cpu": "100m", "memory": "256Mi"}, "limits": {"memory": "2Gi"}})
             self.assertEqual(resources, expected, role)
-        custom = render("split", LAB, "--set", "resources.db.limits.memory=3Gi")
-        db = next(
-            d for d in yaml.safe_load_all(custom.stdout)
-            if d["kind"] == "StatefulSet" and d["metadata"]["name"] == "test-db"
-        )
+        custom = split_objects("--set", "resources.db.limits.memory=3Gi")
+        db = custom["StatefulSet", "db"]
+        self.assertEqual(db["metadata"]["name"], "test-db")
         self.assertEqual(
             db["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"],
             {"memory": "3Gi"},
@@ -217,14 +223,7 @@ class SplitTest(unittest.TestCase):
 
     def test_broker_aliases_change_only_split_core(self):
         addresses = ["1.1.1.1", "8.8.8.8"]
-        result = render(
-            "split", LAB, "--set-json", "siteManagerMqttIPv4=" + json.dumps(addresses)
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        objects = {
-            (o["kind"], o["metadata"]["name"].removeprefix("test-")): o
-            for o in yaml.safe_load_all(result.stdout)
-        }
+        objects = split_objects("--set-json", "siteManagerMqttIPv4=" + json.dumps(addresses))
         pod = objects["StatefulSet", "core"]["spec"]["template"]["spec"]
         self.assertEqual(
             pod.pop("hostAliases"),
@@ -500,21 +499,22 @@ PG = "docker.io/library/postgres@sha256:" + "f" * 64
 class Network11Test(unittest.TestCase):
     """The opt-in Network 11 rehearsal adds one database and one edge."""
 
+    ENABLED = ("--set", "network11.enabled=true", "--set-string", "network11.postgresImage=" + PG)
+
     @classmethod
     def setUpClass(cls):
-        on = render("split", LAB, "--set", "network11.enabled=true",
-                    "--set-string", "network11.postgresImage=" + PG)
-        if on.returncode:
-            raise RuntimeError(on.stderr)
-        cls.on = {
-            (doc["kind"], doc["metadata"]["name"].removeprefix("test-")): doc
-            for doc in yaml.safe_load_all(on.stdout)
-        }
-        off = render("split")
-        cls.off = {
-            (doc["kind"], doc["metadata"]["name"].removeprefix("test-")): doc
-            for doc in yaml.safe_load_all(off.stdout)
-        }
+        cls.on = split_objects(*cls.ENABLED)
+        cls.off = split_objects()
+
+    def test_netdb_uses_its_own_overrides_and_shared_defaults(self):
+        custom = split_objects(
+            *self.ENABLED, "--set", "resources.netdb.requests.cpu=350m,resources.db.limits.memory=3Gi"
+        )
+        pod = custom["StatefulSet", "netdb"]["spec"]["template"]["spec"]
+        self.assertEqual(
+            pod["containers"][0]["resources"],
+            {"requests": {"cpu": "350m", "memory": "256Mi"}, "limits": {"memory": "2Gi"}},
+        )
 
     def checksum(self, objects, role):
         return objects["StatefulSet", role]["spec"]["template"]["metadata"][
@@ -618,21 +618,18 @@ class Network11Test(unittest.TestCase):
     STUN = "network11.stun.deviceHost=stun.example.com,network11.stun.relayHost=10.0.0.4"
 
     def test_stun_relay_is_opt_in(self):
-        base = ("--set", "network11.enabled=true", "--set-string", "network11.postgresImage=" + PG)
-        out = render("split", LAB, *base, "--set", self.STUN + ",network11.stun.relayPort=80")
-        self.assertEqual(out.returncode, 0, out.stderr)
-        (env,) = [
-            {e["name"]: e.get("value") for e in doc["spec"]["template"]["spec"]["containers"][0]["env"]}
-            for doc in yaml.safe_load_all(out.stdout)
-            if doc["kind"] == "StatefulSet" and doc["metadata"]["name"] == "test-network"
-        ]
+        custom = split_objects(*self.ENABLED, "--set", self.STUN + ",network11.stun.relayPort=80")
+        network = custom["StatefulSet", "network"]
+        self.assertEqual(network["metadata"]["name"], "test-network")
+        pod = network["spec"]["template"]["spec"]
+        env = {e["name"]: e.get("value") for e in pod["containers"][0]["env"]}
         self.assertEqual(
             {k: v for k, v in env.items() if k.startswith("STUN")},
             {"STUN_DEVICE_HOST": "stun.example.com", "STUN_RELAY_HOST": "10.0.0.4", "STUN_RELAY_PORT": "80"},
         )
         self.assertNotIn("STUN_DEVICE_HOST", str(self.on["StatefulSet", "network"]))
         for bad in (self.STUN, "network11.stun.relayPort=80", "network11.stun.typo=1"):
-            self.assertNotEqual(render("split", LAB, *base, "--set", bad).returncode, 0, bad)
+            self.assertNotEqual(render("split", LAB, *self.ENABLED, "--set", bad).returncode, 0, bad)
 
     @unittest.skipIf(os.name == "nt", "Runs GNU sed and bash")
     def test_stun_keys_follow_the_values(self):
@@ -666,17 +663,8 @@ class DatabaseTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        def objects(*options):
-            out = render("split", LAB, *options)
-            if out.returncode:
-                raise RuntimeError(out.stderr)
-            return {
-                (doc["kind"], doc["metadata"]["name"].removeprefix("test-")): doc
-                for doc in yaml.safe_load_all(out.stdout)
-            }
-
-        cls.off = objects()
-        cls.on = objects("--set-string", "database.image=" + PG)
+        cls.off = split_objects()
+        cls.on = split_objects("--set-string", "database.image=" + PG)
 
     def pod(self, objects, role):
         return objects["StatefulSet", role]["spec"]["template"]["spec"]
@@ -931,17 +919,9 @@ class DirectoryTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        def objects(*options):
-            out = render("split", LAB, "--set-string", "database.image=" + PG, *options)
-            if out.returncode:
-                raise RuntimeError(out.stderr)
-            return {
-                (doc["kind"], doc["metadata"]["name"].removeprefix("test-")): doc
-                for doc in yaml.safe_load_all(out.stdout)
-            }
-
-        cls.off = objects()
-        cls.on = objects("--set", "directory.enabled=true")
+        database = ("--set-string", "database.image=" + PG)
+        cls.off = split_objects(*database)
+        cls.on = split_objects(*database, "--set", "directory.enabled=true")
 
     def pod(self, objects, role):
         return objects["StatefulSet", role]["spec"]["template"]["spec"]
