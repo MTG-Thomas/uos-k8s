@@ -32,6 +32,7 @@ import json
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -40,6 +41,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
+from threading import current_thread, main_thread
 from typing import NamedTuple
 
 if __package__:
@@ -244,6 +246,41 @@ def failure_message(error):
     return "\n".join(lines).strip() or type(error).__name__
 
 
+@contextmanager
+def defer_recovery_sigint():
+    """Keep Ctrl-C from breaking the loop between two owned restarts."""
+    previous = signal.getsignal(signal.SIGINT) if current_thread() is main_thread() else None
+    if not callable(previous):
+        yield
+        return
+
+    pending = failure = None
+
+    def remember(signum, frame):
+        nonlocal pending
+        pending = (signum, frame)
+
+    signal.signal(signal.SIGINT, remember)
+    try:
+        yield
+    except BaseException as error:
+        failure = error
+        raise
+    finally:
+        signal.signal(signal.SIGINT, previous)
+        if pending is not None:
+            # Deliver once, under the caller's policy, without hiding a recovery error.
+            try:
+                previous(*pending)
+            except BaseException as interrupt:
+                note = "SIGINT deferred until checkpoint recovery finished"
+                if failure is None:
+                    interrupt.add_note(note)
+                    raise
+                failure.add_note(f"{note}: {failure_message(interrupt)}")
+
+
+@defer_recovery_sigint()
 def resume(ns, groups, held, changed):
     """Defer interruptions until every acknowledged scale-down has had a restart attempt."""
     failures = []

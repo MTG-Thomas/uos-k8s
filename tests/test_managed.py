@@ -3,8 +3,10 @@
 import base64
 import errno
 import json
+import signal
 import sys
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
@@ -227,6 +229,68 @@ class CheckpointTest(unittest.TestCase):
         self.assertTrue(all(self.replicas.values()))
         self.assertIn("rollout db", str(interrupt.__notes__))
         self.assertFalse((out / "manifest.json").exists())
+
+    def test_sigint_between_database_restarts_is_deferred_until_the_last_rollout(self):
+        resume = checkpoint.resume
+
+        def interrupt_between_roles(ns, groups, held, changed):
+            def databases():
+                yield groups[-1][0]
+                signal.raise_signal(signal.SIGINT)
+                yield from groups[-1][1:]
+
+            resume(ns, (*groups[:-1], databases()), held, changed)
+
+        old = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, old)
+        for network11 in (False, True):
+            if network11:
+                self.replicas["netdb"] = 1
+            primary = checkpoint.subprocess.TimeoutExpired("wait mongo", 320)
+            for timeout in (False, True):
+                with self.subTest(network11=network11, timeout=timeout):
+                    self.replicas = dict.fromkeys(self.replicas, 1)
+                    self.events.clear()
+                    self.changes.clear()
+                    out = self.root / f"{network11}-{timeout}"
+                    if timeout:
+                        self.changes["wait", "mongo"] = Mock(side_effect=primary)
+                    expected = type(primary) if timeout else KeyboardInterrupt
+                    with patch.object(checkpoint, "resume", interrupt_between_roles):
+                        with self.assertRaises(expected) as error:
+                            self.capture(out)
+                    if timeout:
+                        self.assertIs(error.exception, primary)
+                    self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)
+                    self.assertTrue(all(self.replicas.values()))
+                    self.assertEqual(self.events[-1], ("rollout", "network"))
+                    starts = [e[1] for e in self.events if e[0] == "scale" and e[2]]
+                    self.assertCountEqual(starts, self.replicas)
+                    self.assertIn("SIGINT", str(error.exception.__notes__))
+                    self.assertFalse((out / "manifest.json").exists())
+
+    def test_recovery_restores_the_callers_handler_before_delivering_sigint(self):
+        delivered = []
+
+        def handler(signum, frame):
+            delivered.append((signal.getsignal(signum), self.events[-1]))
+            raise KeyboardInterrupt
+
+        old = signal.signal(signal.SIGINT, handler)
+        self.addCleanup(signal.signal, signal.SIGINT, old)
+        for role in ("db", "core"):
+            self.changes["rollout", role] = lambda: signal.raise_signal(signal.SIGINT)
+        self.faults = {("rollout", "mongo")}
+        error = self.failed("rollout mongo")
+        self.assertIn("SIGINT", str(error.__notes__))
+        self.assertEqual(delivered, [(handler, ("rollout", "network"))])
+        self.assertIs(signal.getsignal(signal.SIGINT), handler)
+
+    def test_recovery_from_a_worker_needs_no_signal_handler(self):
+        self.faults = {("wait", "mongo")}
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(self.failed, "wait mongo").result()
+        self.assertTrue(all(self.replicas.values()))
 
     def test_disk_full_never_publishes_a_partial_manifest(self):
         write = Path.write_text
