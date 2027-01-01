@@ -47,14 +47,19 @@ python -B tools/checkpoint.py download --name <UTC id> --out C:\Users\<you>\.uos
 ```
 
 - **Checkpoint.** The tool records each role's identity first. It stops
-  the roles in dependency order: Network, Core and Identity, the tunnel,
-  RabbitMQ, then both databases. Next it streams each claim out of a
+  Network, Core and Identity, the tunnel, RabbitMQ and finally the databases
+  (including `netdb` on Network 11). Next it streams each claim out of a
   read-only helper pod as a numeric-owner POSIX tar. Even if shutdown or
   copying fails, it tries to restore the original replica counts in reverse
   order for the roles it stopped. It leaves previously stopped roles alone.
-  Check any role reported as changed or whose stop was unconfirmed before
-  intervening. A failed restart invalidates the checkpoint. The tool writes
-  the manifest only after restart and matching identities and counts.
+  If a restart fails or a role changes, the tool finishes attempts in the
+  same group and reports the roles it could not safely start next, with
+  their original replica counts. Check the failed group and any unconfirmed
+  stops before starting those roles. During restart the tool defers Ctrl-C
+  until recovery finishes or a failed dependency blocks further groups.
+  Repeated interrupts during recovery are delivered once. A failed restart
+  invalidates the checkpoint. The tool writes the manifest only after restart and
+  matching identities and counts.
   Each tar is recorded by size, SHA-256 and a digest of every entry's
   name, type, mode, owner, file time, link, content and extended
   attributes. SELinux labels and directory times are left out because
