@@ -26,7 +26,7 @@ def tar(entries):
 OVERRIDE = "usr/lib/systemd/system/unifi.service.d/unifi-mongodb.conf"
 
 
-def installer(path, arch="amd64", corrupt=False):
+def installer(path, arch="amd64", corrupt=False, *, include_status=True):
     blobs = {}
 
     def store(data):
@@ -43,17 +43,16 @@ def installer(path, arch="amd64", corrupt=False):
             )
         ).encode()
     )
-    layer = store(
-        gzip.compress(
-            tar(
-                {
-                    "root/uos-entrypoint.sh": b"exit 99",
-                    "var/lib/dpkg/status": b"Package: unifi\nStatus: install ok installed\nVersion: 1.2\n",
-                    OVERRIDE: b"[Unit]\nRequires=unifi-mongodb.service\n",
-                }
-            )
+    files = {
+        "root/uos-entrypoint.sh": b"exit 99",
+        OVERRIDE: b"[Unit]\nRequires=unifi-mongodb.service\n",
+    }
+    if include_status:
+        files["var/lib/dpkg/status"] = (
+            b"Package: unifi\nStatus: install ok installed\nVersion: 1.2\n"
         )
-    )
+    # Both gzip and ZIP timestamps affect the synthetic release lock.
+    layer = store(gzip.compress(tar(files), mtime=0))
     if corrupt:
         key = "blobs/" + layer["digest"].replace(":", "/")
         blobs[key] = b"?" * layer["size"]
@@ -61,9 +60,9 @@ def installer(path, arch="amd64", corrupt=False):
     blobs["index.json"] = json.dumps(dict(manifests=[root])).encode()
     path.write_bytes(b"\x7fELF")
     with zipfile.ZipFile(path, "a") as z:
-        z.writestr("image.tar", tar(blobs))
-        z.writestr("portmap.json", "{}")
-        z.writestr("mounts.json", "{}")
+        z.writestr(zipfile.ZipInfo("image.tar"), tar(blobs))
+        z.writestr(zipfile.ZipInfo("portmap.json"), "{}")
+        z.writestr(zipfile.ZipInfo("mounts.json"), "{}")
     return dict(
         version="1.2.3",
         sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
@@ -78,6 +77,19 @@ class ReleaseTest(unittest.TestCase):
         self.base = Path(folder.name)
         self.path = self.base / "installer"
         self.image = self.base / "image.tar"
+
+    def test_rebuilt_installer_matches_the_original_lock(self):
+        with mock.patch("time.time", return_value=1735689600):
+            release = installer(self.path)
+        lock = uos.inspect(self.path, release, self.image)
+        with mock.patch("time.time", return_value=1735776000):
+            installer(self.path)
+        self.assertEqual(uos.inspect(self.path, release, self.base / "rebuilt.tar"), lock)
+
+    def test_missing_package_database_names_the_file(self):
+        release = installer(self.path, include_status=False)
+        with self.assertRaisesRegex(ValueError, "var/lib/dpkg/status"):
+            uos.inspect(self.path, release, self.image)
 
     def test_wrong_installer_digest_stops_before_export(self):
         release = installer(self.path)

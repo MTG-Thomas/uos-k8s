@@ -45,6 +45,8 @@ The first command checks without retaining the image. The second performs the sa
 
 ## Reproduce the checks
 
+To test the release inspector offline, run `python -m unittest discover -s tests -p test_release.py -v` from the repository root with Python 3.13+. The tests build a synthetic installer and check that rebuilding it matches the original lock. They need only the standard library.
+
 Use Helm 3 or 4, Python with PyYAML 6 and optionally kubeconform. The example repository is only for rendering. For an actual install, use your approved mirror and the [lab prerequisites](docs/lab.md).
 
 ```sh

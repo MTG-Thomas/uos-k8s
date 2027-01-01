@@ -184,6 +184,7 @@ def image_report(path):
         )
         for layer in manifest["layers"]:
             inventory(image.extractfile(blob(layer)), report)
+        require("packages" in report, "incomplete UOS image: missing var/lib/dpkg/status")
         require(
             "root/uos-entrypoint.sh" in report["files"]
             and "unifi" in report["packages"],
