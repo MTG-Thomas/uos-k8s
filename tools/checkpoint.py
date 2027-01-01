@@ -239,8 +239,13 @@ def checked_scale(ns, role, expected, replicas):
     return RoleState(expected.uid, expected.generation + 1, replicas)
 
 
+def failure_message(error):
+    lines = [str(error), *getattr(error, "__notes__", ())]
+    return "\n".join(lines).strip() or type(error).__name__
+
+
 def resume(ns, groups, held, changed):
-    """Recover every acknowledged scale-down, even if a peer fails to start."""
+    """Defer interruptions until every acknowledged scale-down has had a restart attempt."""
     failures = []
     for group in reversed(groups):
         started = []
@@ -250,16 +255,23 @@ def resume(ns, groups, held, changed):
             try:
                 held[role] = checked_scale(ns, role, held[role], changed[role])
                 started.append(role)
-            except Exception as error:
-                failures.append(f"restart {role} to {changed[role]} replicas: {error}")
+            except BaseException as error:
+                failures.append((f"restart {role} (replicas={changed[role]})", error))
         for role in started:
             try:
                 rollout(ns, role)
                 print("started", role, flush=True)
-            except Exception as error:
-                failures.append(f"rollout {role}: {error}")
+            except BaseException as error:
+                failures.append((f"rollout {role}", error))
     if failures:
-        raise RuntimeError("Checkpoint recovery failed: " + "; ".join(failures))
+        report = "Checkpoint recovery failed: " + "; ".join(
+            f"{step}: {failure_message(error)}" for step, error in failures
+        )
+        for _, error in failures:
+            if not isinstance(error, Exception):
+                error.add_note(report)
+                raise error
+        raise RuntimeError(report)
 
 
 @contextmanager
@@ -276,11 +288,11 @@ def offline(ns):
             return
         try:
             held[role] = checked_scale(ns, role, previous, 0)
-        except subprocess.SubprocessError as error:
+            changed[role] = previous.replicas
+        except BaseException as error:
             # A lost response and another writer's stop are indistinguishable.
             error.add_note(f"Stop unconfirmed for {role}. Check replica count (was {previous.replicas}).")
             raise
-        changed[role] = previous.replicas
 
     try:
         stop_groups(ns, groups, stop_role)
@@ -295,8 +307,8 @@ def offline(ns):
     except BaseException as failure:
         try:
             resume(ns, groups, held, changed)
-        except Exception as recovery:
-            failure.add_note(str(recovery))
+        except BaseException as recovery:
+            failure.add_note(failure_message(recovery))
         raise
     else:
         resume(ns, groups, held, changed)
@@ -670,7 +682,16 @@ def checkpoint(ns, out):
     talos.require(
         before == after, "Console identity or counts changed across the checkpoint"
     )
-    (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    pending = out / "manifest.json.tmp"
+    try:
+        pending.write_text(json.dumps(manifest, indent=2) + "\n")
+        pending.replace(out / "manifest.json")
+    except BaseException as failure:
+        try:
+            pending.unlink(missing_ok=True)
+        except OSError as cleanup:
+            failure.add_note(f"Could not remove the temporary manifest: {cleanup}")
+        raise
     print(
         "PASS checkpoint", out, "offline", manifest["offline_seconds"], "s", flush=True
     )
@@ -1242,4 +1263,4 @@ if __name__ == "__main__":
     try:
         main()
     except (RuntimeError, subprocess.SubprocessError) as error:
-        sys.exit("\n".join([str(error), *getattr(error, "__notes__", ())]))
+        sys.exit(failure_message(error))

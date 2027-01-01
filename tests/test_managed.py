@@ -1,12 +1,13 @@
 """Tools on a console whose release Flux owns and whose Secret comes from a vault."""
 
 import base64
+import errno
 import json
 import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
@@ -177,14 +178,68 @@ class CheckpointTest(unittest.TestCase):
         def lost():
             self.replicas["identity"] = 0
             self.generation["identity"] += 1
-            raise checkpoint.subprocess.TimeoutExpired("scale", 1)
+            raise failure
 
         self.changes["scale", "identity", 0] = lost
-        with self.assertRaises(checkpoint.subprocess.TimeoutExpired) as error:
-            self.capture(self.root / "lost")
-        self.assertIn("Stop unconfirmed for identity", str(error.exception.__notes__))
-        self.assertEqual([r for r, n in self.replicas.items() if not n], ["identity"])
-        self.assertFalse((self.root / "lost/manifest.json").exists())
+        for failure in (checkpoint.subprocess.TimeoutExpired("scale", 1), KeyboardInterrupt(), OSError()):
+            with self.subTest(failure=type(failure).__name__):
+                self.replicas["identity"] = 2
+                out = self.root / type(failure).__name__
+                with self.assertRaises(type(failure)) as error:
+                    self.capture(out)
+                self.assertIs(error.exception, failure)
+                self.assertIn("Stop unconfirmed for identity", str(failure.__notes__))
+                self.assertIn("was 2", str(failure.__notes__))
+                self.assertEqual([r for r, n in self.replicas.items() if not n], ["identity"])
+                self.assertFalse((out / "manifest.json").exists())
+
+    def test_interrupt_during_recovery_preserves_the_timeout_and_attempts_every_restart(self):
+        for network11 in (False, True):
+            if network11:
+                self.replicas["netdb"] = 1
+            for step in (("scale", "db", 1), ("rollout", "db")):
+                with self.subTest(network11=network11, step=step):
+                    self.replicas = dict.fromkeys(self.replicas, 1)
+                    self.events.clear()
+                    timeout = checkpoint.subprocess.TimeoutExpired("wait mongo", 320)
+                    self.changes = {
+                        ("wait", "mongo"): Mock(side_effect=timeout),
+                        step: Mock(side_effect=KeyboardInterrupt()),
+                    }
+                    out = self.root / f"{network11}-{step[0]}"
+                    with self.assertRaises((type(timeout), KeyboardInterrupt)) as error:
+                        self.capture(out)
+                    self.assertIs(error.exception, timeout)
+                    self.assertIn("KeyboardInterrupt", str(timeout.__notes__))
+                    self.assertIn("db", str(timeout.__notes__))
+                    self.assertEqual(self.events[-1], ("rollout", "network"))
+                    down = {r for r, n in self.replicas.items() if not n}
+                    self.assertEqual(down, {"db"} if step[0] == "scale" else set())
+                    self.assertFalse((out / "manifest.json").exists())
+
+    def test_interrupt_after_copy_propagates_after_other_roles_restart(self):
+        interrupt = KeyboardInterrupt()
+        self.changes["rollout", "db"] = Mock(side_effect=interrupt)
+        out = self.root / "interrupted"
+        with self.assertRaises(KeyboardInterrupt) as error:
+            self.capture(out)
+        self.assertIs(error.exception, interrupt)
+        self.assertTrue(all(self.replicas.values()))
+        self.assertIn("rollout db", str(interrupt.__notes__))
+        self.assertFalse((out / "manifest.json").exists())
+
+    def test_disk_full_never_publishes_a_partial_manifest(self):
+        write = Path.write_text
+
+        def disk_full(path, data):
+            write(path, data[:9])
+            raise OSError(errno.ENOSPC, "disk full")
+
+        out = self.root / "full"
+        with patch.object(Path, "write_text", disk_full), self.assertRaises(OSError) as error:
+            self.capture(out)
+        self.assertEqual(error.exception.errno, errno.ENOSPC)
+        self.assertEqual({p.name for p in out.iterdir()}, {f"{r}.tar" for r in checkpoint.CLAIMS})
 
     def test_copy_failure_restores_previous_counts_and_leaves_stopped_roles_alone(self):
         self.replicas.update(tunnel=0, identity=2)
