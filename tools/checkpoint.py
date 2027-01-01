@@ -32,13 +32,17 @@ import json
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
+from threading import current_thread, main_thread
+from typing import NamedTuple
 
 if __package__:
     from . import talos, talos_check
@@ -157,34 +161,53 @@ def archived(manifest):
     return roles
 
 
-def scale(ns, role, replicas):
-    kube("-n", ns, "scale", f"statefulset/{RELEASE}-{role}", f"--replicas={replicas}")
+def scale(ns, role, replicas, *conditions):
+    kube(
+        "-n", ns, "scale", f"statefulset/{RELEASE}-{role}", f"--replicas={replicas}",
+        *conditions,
+    )
 
 
 def stop(ns):
     for group in order(ns):
         for role in group:
             scale(ns, role, 0)
-        for role in group:
-            kube(
-                "-n",
-                ns,
-                "wait",
-                "--for=delete",
-                f"pod/{RELEASE}-{role}-0",
-                "--timeout=300s",
-                timeout=320,
-            )
-        print("stopped", ",".join(group), flush=True)
+        wait_stopped(ns, group)
 
 
-def generations(ns):
-    """Changes when anything edits a role's StatefulSet, such as a Helm upgrade."""
+def wait_stopped(ns, group):
+    for role in group:
+        kube(
+            "-n", ns, "wait", "--for=delete", f"pod/{RELEASE}-{role}-0",
+            "--timeout=300s", timeout=320,
+        )
+    print("stopped", ",".join(group), flush=True)
+
+
+class RoleState(NamedTuple):
+    uid: str
+    generation: int
+    replicas: int
+
+
+def role_state(sts):
+    meta = sts["metadata"]
+    return RoleState(meta["uid"], meta["generation"], sts["spec"]["replicas"])
+
+
+def generations(ns, groups=None):
+    """Changes when a role's StatefulSet is edited or replaced."""
     return {
-        role: (sts["metadata"]["generation"], sts["spec"]["replicas"])
-        for role in (r for group in order(ns) for r in group)
-        for sts in (statefulset(ns, role),)
+        role: role_state(statefulset(ns, role))
+        for group in groups or order(ns) for role in group
     }
+
+
+def rollout(ns, role):
+    kube(
+        "-n", ns, "rollout", "status", f"statefulset/{RELEASE}-{role}",
+        "--timeout=900s", timeout=920,
+    )
 
 
 def start(ns):
@@ -192,16 +215,153 @@ def start(ns):
         for role in group:
             scale(ns, role, 1)
         for role in group:
-            kube(
-                "-n",
-                ns,
-                "rollout",
-                "status",
-                f"statefulset/{RELEASE}-{role}",
-                "--timeout=900s",
-                timeout=920,
-            )
+            rollout(ns, role)
         print("started", ",".join(group), flush=True)
+
+
+def checked_scale(ns, role, expected, replicas):
+    # Status updates change resourceVersion during shutdown. Pin the fresh read
+    # for this write only, and never adopt another writer's spec or a replacement.
+    sts = statefulset(ns, role)
+    meta = sts["metadata"]
+    talos.require(
+        role_state(sts) == expected and not meta.get("deletionTimestamp"),
+        f"{role} changed before scaling to {replicas}",
+    )
+    scale(
+        ns, role, replicas, f"--current-replicas={expected.replicas}",
+        f"--resource-version={meta['resourceVersion']}",
+    )
+    # A change to spec.replicas advances the StatefulSet generation once.
+    return RoleState(expected.uid, expected.generation + 1, replicas)
+
+
+def failure_message(error):
+    lines = [str(error), *getattr(error, "__notes__", ())]
+    return "\n".join(lines).strip() or type(error).__name__
+
+
+class CheckpointInterrupts:
+    """Defer Ctrl-C by default, from before the first scale through the last restart."""
+
+    def __enter__(self):
+        self.pending = None
+        self.immediate = False
+        self.previous = signal.getsignal(signal.SIGINT) if current_thread() is main_thread() else None
+        if callable(self.previous):
+            signal.signal(signal.SIGINT, self.receive)
+        return self
+
+    def receive(self, signum, frame):
+        self.pending = (signum, frame)
+        # Don't replace an exception already unwinding a wait or copy.
+        if self.immediate and sys.exception() is None:
+            self.immediate = False
+            self.check()
+            self.immediate = True
+
+    def check(self):
+        if self.pending is not None:
+            pending, self.pending = self.pending, None
+            self.previous(*pending)
+
+    def interruptible(self, action, *args):
+        try:
+            self.immediate = True
+            self.check()
+            return action(*args)
+        finally:
+            self.immediate = False
+
+    def __exit__(self, kind, failure, traceback):
+        if not callable(self.previous):
+            return
+        signal.signal(signal.SIGINT, self.previous)
+        try:
+            self.check()
+        except BaseException as interrupt:
+            note = "SIGINT deferred until checkpoint recovery finished"
+            if failure is None:
+                interrupt.add_note(note)
+                raise
+            failure.add_note(f"{note}: {failure_message(interrupt)}")
+
+
+def resume(ns, groups, held, changed):
+    """Defer interruptions until every acknowledged scale-down has had a restart attempt."""
+    failures = []
+    for group in reversed(groups):
+        started = []
+        for role in group:
+            if role not in changed:
+                continue
+            try:
+                held[role] = checked_scale(ns, role, held[role], changed[role])
+                started.append(role)
+            except BaseException as error:
+                failures.append((f"restart {role} (replicas={changed[role]})", error))
+        for role in started:
+            try:
+                rollout(ns, role)
+                print("started", role, flush=True)
+            except BaseException as error:
+                failures.append((f"rollout {role}", error))
+    if failures:
+        report = "Checkpoint recovery failed: " + "; ".join(
+            f"{step}: {failure_message(error)}" for step, error in failures
+        )
+        for _, error in failures:
+            if not isinstance(error, Exception):
+                error.add_note(report)
+                raise error
+        raise RuntimeError(report)
+
+
+@contextmanager
+def offline(ns):
+    groups = order(ns)
+    held = generations(ns, groups)
+    roles = claims(ns)
+    talos.require(set(held) == {*roles, "tunnel"}, "Role layout changed before shutdown")
+    changed = {}
+
+    def stop_role(role):
+        previous = held[role]
+        if not previous.replicas:
+            return
+        try:
+            held[role] = checked_scale(ns, role, previous, 0)
+            changed[role] = previous.replicas
+        except BaseException as error:
+            # A lost response and another writer's stop are indistinguishable.
+            error.add_note(f"Stop unconfirmed for {role}. Check replica count (was {previous.replicas}).")
+            raise
+
+    with CheckpointInterrupts() as interrupts:
+        try:
+            for group in groups:
+                for role in group:
+                    # Never split an acknowledged scale from its ownership record.
+                    interrupts.check()
+                    stop_role(role)
+                interrupts.interruptible(wait_stopped, ns, group)
+            stopped = interrupts.interruptible(generations, ns)
+            talos.require(all(s.replicas == 0 for s in stopped.values()), "A role is not stopped")
+            talos.require(stopped == held, "A role changed during shutdown")
+            yield roles, interrupts
+            talos.require(
+                interrupts.interruptible(generations, ns) == held,
+                "The release changed while its claims were copied. Discard this checkpoint.",
+            )
+        except BaseException as failure:
+            try:
+                resume(ns, groups, held, changed)
+            except BaseException as recovery:
+                failure.add_note(failure_message(recovery))
+            raise
+        else:
+            resume(ns, groups, held, changed)
+    talos.require(generations(ns) == held, "A role changed during restart")
 
 
 def helper(ns, role, image, affinity, write):
@@ -537,13 +697,8 @@ def checkpoint(ns, out):
         "claims": {},
     }
     t0 = time.monotonic()
-    stop(ns)
-    stopped = time.monotonic()
-    try:
-        held = generations(ns)
-        talos.require(
-            all(replicas == 0 for _, replicas in held.values()), "A role is not stopped"
-        )
+    with offline(ns) as (roles, interrupts):
+        stopped = time.monotonic()
 
         def copy(role):
             path = out / f"{role}.tar"
@@ -559,16 +714,11 @@ def checkpoint(ns, out):
             return entry
 
         # Six parallel exec streams dropped repeatedly on 2026-12-20. Two did not.
-        roles = claims(ns)
         with ThreadPoolExecutor(COPIES) as pool:
-            manifest["claims"] = dict(zip(roles, pool.map(copy, roles)))
-        talos.require(
-            generations(ns) == held,
-            "The release changed while its claims were copied. Discard this checkpoint.",
-        )
-    finally:
+            manifest["claims"] = interrupts.interruptible(
+                lambda: dict(zip(roles, pool.map(copy, roles)))
+            )
         copied = time.monotonic()
-        start(ns)
     after = identity(ns)
     manifest.update(
         finished=now().isoformat(),
@@ -583,7 +733,16 @@ def checkpoint(ns, out):
     talos.require(
         before == after, "Console identity or counts changed across the checkpoint"
     )
-    (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    pending = out / "manifest.json.tmp"
+    try:
+        pending.write_text(json.dumps(manifest, indent=2) + "\n")
+        pending.replace(out / "manifest.json")
+    except BaseException as failure:
+        try:
+            pending.unlink(missing_ok=True)
+        except OSError as cleanup:
+            failure.add_note(f"Could not remove the temporary manifest: {cleanup}")
+        raise
     print(
         "PASS checkpoint", out, "offline", manifest["offline_seconds"], "s", flush=True
     )
@@ -1155,4 +1314,4 @@ if __name__ == "__main__":
     try:
         main()
     except (RuntimeError, subprocess.SubprocessError) as error:
-        sys.exit(str(error))
+        sys.exit(failure_message(error))

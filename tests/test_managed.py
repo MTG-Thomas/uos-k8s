@@ -1,11 +1,15 @@
 """Tools on a console whose release Flux owns and whose Secret comes from a vault."""
 
 import base64
+import errno
 import json
+import signal
 import sys
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from unittest.mock import patch
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
@@ -74,36 +78,359 @@ class FluxTest(unittest.TestCase):
 
 
 class CheckpointTest(unittest.TestCase):
-    def run_with(self, seen):
-        events, seen = [], iter(seen)
-        with patch.multiple(
-            checkpoint,
-            vendor=lambda ns: ("i", {}), identity=lambda ns: {}, release=lambda ns: {},
-            stop=lambda ns: events.append("stop"), start=lambda ns: events.append("start"),
-            claims=lambda ns: (), generations=lambda ns: next(seen),
-        ), patch.object(talos, "target"):
-            out = Path(self.id())
-            with patch.object(Path, "mkdir"):
-                try:
-                    checkpoint.checkpoint("n", out)
-                except (RuntimeError, KeyError) as error:
-                    return events, error
-        return events, None
+    """Run checkpoint's real stop, copy orchestration and recovery against fake roles."""
+
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.replicas = dict.fromkeys((*checkpoint.CLAIMS, "tunnel"), 1)
+        self.generation = dict.fromkeys((*self.replicas, "netdb"), 10)
+        self.version = dict.fromkeys(self.generation, 100)
+        self.uid = {role: role for role in self.generation}
+        self.events = []
+        self.faults = set()
+        self.changes = {}
+
+    def event(self, *event):
+        self.events.append(event)
+        if event in self.changes:
+            self.changes[event]()
+        if event in self.faults:
+            raise RuntimeError(f"{event[0]} {event[1]}")
+
+    def statefulset(self, ns, role):
+        return {
+            "metadata": {"uid": self.uid[role], "generation": self.generation[role],
+                         "resourceVersion": str(self.version[role])},
+            "spec": {"replicas": self.replicas[role]},
+        }
+
+    def kube(self, flag, ns, verb, *args, **kw):
+        role = next(arg.split("split-")[1].removesuffix("-0") for arg in args if "split-" in arg)
+        if verb == "scale":
+            count = int(args[1].split("=")[1])
+            self.event(verb, role, count)
+            if any(arg.startswith("--resource-version=") for arg in args):
+                self.assertIn(f"--current-replicas={self.replicas[role]}", args)
+                if f"--resource-version={self.version[role]}" not in args:
+                    raise RuntimeError("version conflict")
+            self.version[role] += 1
+            self.generation[role] += int(self.replicas[role] != count)
+            self.replicas[role] = count
+        else:
+            self.assertIn(verb, ("wait", "rollout"))
+            self.version[role] += 1  # status update, same spec
+            self.event(verb, role)
+
+    def pull(self, ns, pod, path):
+        self.assertFalse(any(self.replicas.values()))
+        self.event("copy", pod)
+        path.write_bytes(pod.encode())
+        return "listing"
+
+    def capture(self, out):
+        same = {"identity": ["a"], "sites": 1, "devices": 2, "admins": 3}
+        with patch.object(checkpoint.talos, "target"), patch.multiple(
+            checkpoint, network11=lambda ns: "netdb" in self.replicas,
+            vendor=lambda ns: ("i", {}), identity=lambda ns: same, release=lambda ns: {},
+            statefulset=self.statefulset, kube=self.kube, pull=self.pull,
+            run_helper=lambda ns, role, image, affinity, write, action: action(role),
+        ), patch.object(checkpoint.subprocess, "run", side_effect=AssertionError), patch("builtins.print"):
+            checkpoint.checkpoint("n", out)
+
+    def failed(self, message):
+        out = self.root / message
+        with self.assertRaisesRegex(RuntimeError, message) as error:
+            self.capture(out)
+        self.assertFalse((out / "manifest.json").exists())
+        return error.exception
+
+    def test_every_shutdown_wait_recovers_only_the_groups_already_scaled(self):
+        for network11 in (False, True):
+            groups = checkpoint.STOP
+            if network11:
+                self.replicas["netdb"] = 1
+                groups = groups[:-1] + (("db", "mongo", "netdb"),)
+            for index, group in enumerate(groups):
+                for role in group:
+                    with self.subTest(network11=network11, wait=role):
+                        self.replicas = dict.fromkeys(self.replicas, 1)
+                        self.events.clear()
+                        self.faults = {("wait", role)}
+                        out = self.root / f"{network11}-{role}"
+                        with self.assertRaisesRegex(RuntimeError, f"wait {role}"):
+                            self.capture(out)
+                        self.assertFalse((out / "manifest.json").exists())
+                        self.assertEqual([r for r, n in self.replicas.items() if not n], [])
+                        self.assertFalse(any(e[0] == "copy" for e in self.events))
+                        starts = [e[1] for e in self.events if e[0] == "scale" and e[2]]
+                        self.assertEqual(starts, [r for g in reversed(groups[:index + 1]) for r in g])
+
+    def test_failed_scale_in_the_middle_of_a_group_only_recovers_acknowledged_writes(self):
+        self.changes["scale", "identity", 0] = lambda: self.version.update(identity=999)
+        self.failed("version conflict")
+        self.assertEqual(self.events[-4:], [
+            ("scale", "core", 1), ("rollout", "core"),
+            ("scale", "network", 1), ("rollout", "network"),
+        ])
+        self.assertTrue(all(self.replicas.values()))
+
+    def test_lost_scale_response_does_not_claim_an_ambiguous_stop(self):
+        def lost():
+            self.replicas["identity"] = 0
+            self.generation["identity"] += 1
+            raise failure
+
+        self.changes["scale", "identity", 0] = lost
+        for failure in (checkpoint.subprocess.TimeoutExpired("scale", 1), KeyboardInterrupt(), OSError()):
+            with self.subTest(failure=type(failure).__name__):
+                self.replicas["identity"] = 2
+                out = self.root / type(failure).__name__
+                with self.assertRaises(type(failure)) as error:
+                    self.capture(out)
+                self.assertIs(error.exception, failure)
+                self.assertIn("Stop unconfirmed for identity", str(failure.__notes__))
+                self.assertIn("was 2", str(failure.__notes__))
+                self.assertEqual([r for r, n in self.replicas.items() if not n], ["identity"])
+                self.assertFalse((out / "manifest.json").exists())
+
+    def test_interrupt_during_recovery_preserves_the_timeout_and_attempts_every_restart(self):
+        for network11 in (False, True):
+            if network11:
+                self.replicas["netdb"] = 1
+            for step in (("scale", "db", 1), ("rollout", "db")):
+                with self.subTest(network11=network11, step=step):
+                    self.replicas = dict.fromkeys(self.replicas, 1)
+                    self.events.clear()
+                    timeout = checkpoint.subprocess.TimeoutExpired("wait mongo", 320)
+                    self.changes = {
+                        ("wait", "mongo"): Mock(side_effect=timeout),
+                        step: Mock(side_effect=KeyboardInterrupt()),
+                    }
+                    out = self.root / f"{network11}-{step[0]}"
+                    with self.assertRaises((type(timeout), KeyboardInterrupt)) as error:
+                        self.capture(out)
+                    self.assertIs(error.exception, timeout)
+                    self.assertIn("KeyboardInterrupt", str(timeout.__notes__))
+                    self.assertIn("db", str(timeout.__notes__))
+                    self.assertEqual(self.events[-1], ("rollout", "network"))
+                    down = {r for r, n in self.replicas.items() if not n}
+                    self.assertEqual(down, {"db"} if step[0] == "scale" else set())
+                    self.assertFalse((out / "manifest.json").exists())
+
+    def test_interrupt_after_copy_propagates_after_other_roles_restart(self):
+        interrupt = KeyboardInterrupt()
+        self.changes["rollout", "db"] = Mock(side_effect=interrupt)
+        out = self.root / "interrupted"
+        with self.assertRaises(KeyboardInterrupt) as error:
+            self.capture(out)
+        self.assertIs(error.exception, interrupt)
+        self.assertTrue(all(self.replicas.values()))
+        self.assertIn("rollout db", str(interrupt.__notes__))
+        self.assertFalse((out / "manifest.json").exists())
+
+    def test_sigint_at_scale_return_recovers_that_role_before_stopping_another(self):
+        scale = checkpoint.checked_scale
+
+        def interrupt_after_ack(ns, role, expected, replicas):
+            result = scale(ns, role, expected, replicas)
+            if role == target and replicas == 0:
+                signal.raise_signal(signal.SIGINT)
+            return result
+
+        old = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, old)
+        for network11 in (False, True):
+            if network11:
+                self.replicas["netdb"] = 1
+            for target in tuple(self.replicas):
+                with self.subTest(network11=network11, role=target):
+                    self.replicas = dict.fromkeys(self.replicas, 1)
+                    self.events.clear()
+                    out = self.root / f"{network11}-{target}"
+                    with patch.object(checkpoint, "checked_scale", interrupt_after_ack):
+                        with self.assertRaises(KeyboardInterrupt):
+                            self.capture(out)
+                    stopped = [e[1] for e in self.events if e[0] == "scale" and e[2] == 0]
+                    started = [e[1] for e in self.events if e[0] == "scale" and e[2] == 1]
+                    self.assertEqual(stopped[-1], target)
+                    self.assertCountEqual(started, stopped)
+                    self.assertTrue(all(self.replicas.values()))
+                    self.assertFalse((out / "manifest.json").exists())
+
+    def test_sigint_before_or_between_restarts_is_deferred_until_the_last_rollout(self):
+        resume = checkpoint.resume
+
+        def interrupt(ns, groups, held, changed):
+            def databases():
+                yield groups[-1][0]
+                if between:
+                    signal.raise_signal(signal.SIGINT)
+                yield from groups[-1][1:]
+
+            if not between:
+                signal.raise_signal(signal.SIGINT)
+            resume(ns, (*groups[:-1], databases()), held, changed)
+
+        old = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, old)
+        for network11 in (False, True):
+            if network11:
+                self.replicas["netdb"] = 1
+            for timeout, between in ((False, False), (True, False), (False, True), (True, True)):
+                with self.subTest(network11=network11, timeout=timeout, between=between):
+                    self.replicas = dict.fromkeys(self.replicas, 1)
+                    self.events.clear()
+                    self.changes.clear()
+                    out = self.root / f"{network11}-{timeout}-{between}"
+                    primary = checkpoint.subprocess.TimeoutExpired("wait mongo", 320)
+                    if timeout:
+                        self.changes["wait", "mongo"] = Mock(side_effect=primary)
+                    expected = type(primary) if timeout else KeyboardInterrupt
+                    with patch.object(checkpoint, "resume", interrupt):
+                        with self.assertRaises(expected) as error:
+                            self.capture(out)
+                    if timeout:
+                        self.assertIs(error.exception, primary)
+                    self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)
+                    self.assertTrue(all(self.replicas.values()))
+                    self.assertEqual(self.events[-1], ("rollout", "network"))
+                    starts = [e[1] for e in self.events if e[0] == "scale" and e[2]]
+                    self.assertCountEqual(starts, self.replicas)
+                    self.assertIn("SIGINT", str(error.exception.__notes__))
+                    self.assertFalse((out / "manifest.json").exists())
+
+    def test_wait_and_copy_remain_interruptible(self):
+        def cancel(*args, **kwargs):
+            signal.raise_signal(signal.SIGINT)
+            self.fail("SIGINT was deferred during a wait or copy")
+
+        old = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, old)
+        self.changes["wait", "network"] = cancel
+        with self.assertRaises(KeyboardInterrupt):
+            self.capture(self.root / "wait")
+        self.assertTrue(all(self.replicas.values()))
+        self.assertFalse((self.root / "wait/manifest.json").exists())
+        self.changes.clear()
+        with patch.object(ThreadPoolExecutor, "map", cancel), self.assertRaises(KeyboardInterrupt):
+            self.capture(self.root / "copy")
+        self.assertTrue(all(self.replicas.values()))
+        self.assertFalse((self.root / "copy/manifest.json").exists())
+
+    def test_recovery_restores_the_callers_handler_before_delivering_sigint(self):
+        delivered = []
+
+        def handler(signum, frame):
+            delivered.append((signal.getsignal(signum), self.events[-1]))
+            raise KeyboardInterrupt
+
+        old = signal.signal(signal.SIGINT, handler)
+        self.addCleanup(signal.signal, signal.SIGINT, old)
+        for role in ("db", "core"):
+            self.changes["rollout", role] = lambda: signal.raise_signal(signal.SIGINT)
+        self.faults = {("rollout", "mongo")}
+        error = self.failed("rollout mongo")
+        self.assertIn("SIGINT", str(error.__notes__))
+        self.assertEqual(delivered, [(handler, ("rollout", "network"))])
+        self.assertIs(signal.getsignal(signal.SIGINT), handler)
+
+    def test_recovery_from_a_worker_needs_no_signal_handler(self):
+        self.faults = {("wait", "mongo")}
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(self.failed, "wait mongo").result()
+        self.assertTrue(all(self.replicas.values()))
+
+    def test_disk_full_never_publishes_a_partial_manifest(self):
+        write = Path.write_text
+
+        def disk_full(path, data):
+            write(path, data[:9])
+            raise OSError(errno.ENOSPC, "disk full")
+
+        out = self.root / "full"
+        with patch.object(Path, "write_text", disk_full), self.assertRaises(OSError) as error:
+            self.capture(out)
+        self.assertEqual(error.exception.errno, errno.ENOSPC)
+        self.assertEqual({p.name for p in out.iterdir()}, {f"{r}.tar" for r in checkpoint.CLAIMS})
+
+    def test_copy_failure_restores_previous_counts_and_leaves_stopped_roles_alone(self):
+        self.replicas.update(tunnel=0, identity=2)
+        self.faults = {("copy", "core")}
+        before = self.replicas.copy()
+        self.failed("copy core")
+        self.assertEqual(self.replicas, before)
+        self.assertFalse(any(e[0] == "scale" and e[1] == "tunnel" for e in self.events))
+
+    def test_restart_error_does_not_mask_copy_failure_or_abandon_other_roles(self):
+        self.faults = {("copy", "core"), ("rollout", "db")}
+        error = self.failed("copy core")
+        self.assertIn("rollout db", str(error.__notes__))
+        self.assertTrue(all(self.replicas.values()))
+
+    def test_concurrent_stop_during_shutdown_is_not_ours(self):
+        self.changes["wait", "network"] = lambda: self.replicas.update(core=0)
+        self.failed("core changed before scaling")
+        self.assertEqual([r for r, n in self.replicas.items() if not n], ["core"])
+        self.assertFalse(any(e[0] == "scale" and e[1] == "core" for e in self.events))
+
+    def test_failed_wait_preserves_a_concurrent_restart_and_reports_both_errors(self):
+        self.faults = {("wait", "core")}
+        self.changes["wait", "core"] = lambda: self.replicas.update(network=3)
+        error = self.failed("wait core")
+        self.assertIn("restart network", str(error.__notes__))
+        self.assertEqual(self.replicas["network"], 3)
+        self.assertNotIn(("scale", "network", 1), self.events)
+        self.assertTrue(all(self.replicas.values()))
 
     def test_a_change_during_the_copy_discards_it_and_still_restarts(self):
-        events, error = self.run_with([{"db": (4, 0)}, {"db": (5, 1)}])
-        self.assertIn("Discard this checkpoint", str(error))
-        self.assertEqual(events, ["stop", "start"])
+        def edit():
+            self.uid["db"] = "replacement"
+            self.generation["identity"] += 1
+
+        self.changes["copy", "mongo"] = edit
+        error = self.failed("Discard this checkpoint")
+        self.assertIn("restart db", str(error.__notes__))
+        self.assertIn("restart identity", str(error.__notes__))
+        self.assertEqual({r for r, n in self.replicas.items() if not n}, {"db", "identity"})
 
     def test_a_role_scaled_back_up_is_refused(self):
-        events, error = self.run_with([{"db": (4, 1)}])
-        self.assertIn("not stopped", str(error))
-        self.assertEqual(events, ["stop", "start"])
+        self.changes["wait", "mongo"] = lambda: self.replicas.update(db=3)
+        self.failed("not stopped")
+        self.assertFalse(any(e[0] == "copy" for e in self.events))
+        self.assertEqual(self.replicas["db"], 3)
+        self.assertTrue(all(self.replicas.values()))
+
+    def test_an_edit_during_rollout_invalidates_the_copy(self):
+        self.changes["rollout", "network"] = lambda: self.replicas.update(core=2)
+        self.failed("changed during restart")
+        self.assertEqual(self.replicas["core"], 2)
+
+    def test_restart_conflict_fails_checkpoint_but_other_rollouts_continue(self):
+        self.changes["scale", "db", 1] = lambda: self.version.update(db=999)
+        self.faults = {("rollout", "mongo")}
+        error = self.failed("recovery failed")
+        self.assertIn("version conflict", str(error))
+        self.assertIn("rollout mongo", str(error))
+        self.assertNotIn(("rollout", "db"), self.events)
+        self.assertEqual(self.events[-1], ("rollout", "network"))
+        self.assertEqual([r for r, n in self.replicas.items() if not n], ["db"])
 
     def test_an_untouched_console_passes_the_guard(self):
-        # The empty identity above stops the run only after the guard.
-        events, error = self.run_with([{"db": (4, 0)}, {"db": (4, 0)}])
-        self.assertIsInstance(error, KeyError)
+        for network11 in (False, True):
+            if network11:
+                self.replicas["netdb"] = 1
+            self.events.clear()
+            out = self.root / str(network11)
+            self.capture(out)
+            manifest = json.loads((out / "manifest.json").read_text())
+            self.assertEqual(set(manifest["claims"]), set(self.replicas) - {"tunnel"})
+            checkpoint.verify_archives(out, manifest)
+            self.assertTrue(all(n == 1 for n in self.replicas.values()))
+            expected = ["db", "mongo"] + (["netdb"] if network11 else [])
+            expected += ["rabbit", "tunnel", "core", "identity", "network"]
+            self.assertEqual([e[1] for e in self.events if e[0] == "rollout"], expected)
 
 
 class VaultTest(unittest.TestCase):
