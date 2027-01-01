@@ -6,9 +6,10 @@ import json
 import signal
 import sys
 import unittest
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event, Thread
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -333,10 +334,52 @@ class CheckpointTest(unittest.TestCase):
         self.assertTrue(all(self.replicas.values()))
         self.assertFalse((self.root / "wait/manifest.json").exists())
         self.changes.clear()
-        with patch.object(ThreadPoolExecutor, "map", cancel), self.assertRaises(KeyboardInterrupt):
+        with patch.object(Future, "result", cancel), self.assertRaises(KeyboardInterrupt):
             self.capture(self.root / "copy")
         self.assertTrue(all(self.replicas.values()))
         self.assertFalse((self.root / "copy/manifest.json").exists())
+
+    def test_sigint_during_worker_start_drains_the_helper_before_restart(self):
+        active, release = Event(), Event()
+        start, join = Thread.start, Thread.join
+        workers = []
+
+        def hold_claim():
+            active.set()
+            if release.wait(5):
+                self.event("released", "core")
+
+        def interrupt(thread):
+            start(thread)
+            workers.append(thread)
+            if len(workers) == 1:
+                self.assertTrue(active.wait(5))
+                # The helper is running, but the executor hasn't registered its thread.
+                signal.raise_signal(signal.SIGINT)
+
+        def drain(thread):
+            # Keep the claim held until shutdown actually joins this worker.
+            release.set()
+            join(thread)
+
+        old = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, old)
+        self.changes["copy", "core"] = hold_claim
+        out = self.root / "submit"
+        try:
+            with patch.multiple(Thread, start=interrupt, join=drain):
+                with self.assertRaises(KeyboardInterrupt):
+                    self.capture(out)
+        finally:
+            # Even a regression must not leave an unregistered worker running.
+            release.set()
+            for worker in workers:
+                worker.join(5)
+        self.assertEqual([e for e in self.events if e[0] == "copy"], [("copy", "core")])
+        starts = [e for e in self.events if e[0] == "scale" and e[2]]
+        self.assertCountEqual([e[1] for e in starts], self.replicas)
+        self.assertIn(("released", "core"), self.events[:self.events.index(starts[0])])
+        self.assertFalse((out / "manifest.json").exists())
 
     def test_recovery_restores_the_callers_handler_before_delivering_sigint(self):
         delivered = []

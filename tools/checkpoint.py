@@ -750,10 +750,17 @@ def checkpoint(ns, out):
             return entry
 
         # Six parallel exec streams dropped repeatedly on 2026-12-20. Two did not.
-        with ThreadPoolExecutor(COPIES) as pool:
-            manifest["claims"] = interrupts.interruptible(
-                lambda: dict(zip(roles, pool.map(copy, roles)))
-            )
+        pool = ThreadPoolExecutor(COPIES)
+        try:
+            copies = {}
+            for role in roles:
+                # Don't interrupt submit between starting a worker and registering it for shutdown.
+                interrupts.check()
+                copies[role] = pool.submit(copy, role)
+            for role, future in copies.items():
+                manifest["claims"][role] = interrupts.interruptible(future.result)
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
         copied = time.monotonic()
     after = identity(ns)
     manifest.update(
