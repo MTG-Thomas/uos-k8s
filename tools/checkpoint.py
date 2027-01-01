@@ -169,24 +169,19 @@ def scale(ns, role, replicas, *conditions):
 
 
 def stop(ns):
-    stop_groups(ns, order(ns), lambda role: scale(ns, role, 0))
+    for group in order(ns):
+        for role in group:
+            scale(ns, role, 0)
+        wait_stopped(ns, group)
 
 
-def stop_groups(ns, groups, stop_role):
-    for group in groups:
-        for role in group:
-            stop_role(role)
-        for role in group:
-            kube(
-                "-n",
-                ns,
-                "wait",
-                "--for=delete",
-                f"pod/{RELEASE}-{role}-0",
-                "--timeout=300s",
-                timeout=320,
-            )
-        print("stopped", ",".join(group), flush=True)
+def wait_stopped(ns, group):
+    for role in group:
+        kube(
+            "-n", ns, "wait", "--for=delete", f"pod/{RELEASE}-{role}-0",
+            "--timeout=300s", timeout=320,
+        )
+    print("stopped", ",".join(group), flush=True)
 
 
 class RoleState(NamedTuple):
@@ -246,41 +241,52 @@ def failure_message(error):
     return "\n".join(lines).strip() or type(error).__name__
 
 
-@contextmanager
-def defer_recovery_sigint():
-    """Keep Ctrl-C from breaking the loop between two owned restarts."""
-    previous = signal.getsignal(signal.SIGINT) if current_thread() is main_thread() else None
-    if not callable(previous):
-        yield
-        return
+class CheckpointInterrupts:
+    """Defer Ctrl-C by default, from before the first scale through the last restart."""
 
-    pending = failure = None
+    def __enter__(self):
+        self.pending = None
+        self.immediate = False
+        self.previous = signal.getsignal(signal.SIGINT) if current_thread() is main_thread() else None
+        if callable(self.previous):
+            signal.signal(signal.SIGINT, self.receive)
+        return self
 
-    def remember(signum, frame):
-        nonlocal pending
-        pending = (signum, frame)
+    def receive(self, signum, frame):
+        self.pending = (signum, frame)
+        # Don't replace an exception already unwinding a wait or copy.
+        if self.immediate and sys.exception() is None:
+            self.immediate = False
+            self.check()
+            self.immediate = True
 
-    signal.signal(signal.SIGINT, remember)
-    try:
-        yield
-    except BaseException as error:
-        failure = error
-        raise
-    finally:
-        signal.signal(signal.SIGINT, previous)
-        if pending is not None:
-            # Deliver once, under the caller's policy, without hiding a recovery error.
-            try:
-                previous(*pending)
-            except BaseException as interrupt:
-                note = "SIGINT deferred until checkpoint recovery finished"
-                if failure is None:
-                    interrupt.add_note(note)
-                    raise
-                failure.add_note(f"{note}: {failure_message(interrupt)}")
+    def check(self):
+        if self.pending is not None:
+            pending, self.pending = self.pending, None
+            self.previous(*pending)
+
+    def interruptible(self, action, *args):
+        try:
+            self.immediate = True
+            self.check()
+            return action(*args)
+        finally:
+            self.immediate = False
+
+    def __exit__(self, kind, failure, traceback):
+        if not callable(self.previous):
+            return
+        signal.signal(signal.SIGINT, self.previous)
+        try:
+            self.check()
+        except BaseException as interrupt:
+            note = "SIGINT deferred until checkpoint recovery finished"
+            if failure is None:
+                interrupt.add_note(note)
+                raise
+            failure.add_note(f"{note}: {failure_message(interrupt)}")
 
 
-@defer_recovery_sigint()
 def resume(ns, groups, held, changed):
     """Defer interruptions until every acknowledged scale-down has had a restart attempt."""
     failures = []
@@ -331,25 +337,31 @@ def offline(ns):
             error.add_note(f"Stop unconfirmed for {role}. Check replica count (was {previous.replicas}).")
             raise
 
-    try:
-        stop_groups(ns, groups, stop_role)
-        stopped = generations(ns)
-        talos.require(all(s.replicas == 0 for s in stopped.values()), "A role is not stopped")
-        talos.require(stopped == held, "A role changed during shutdown")
-        yield roles
-        talos.require(
-            generations(ns) == held,
-            "The release changed while its claims were copied. Discard this checkpoint.",
-        )
-    except BaseException as failure:
+    with CheckpointInterrupts() as interrupts:
         try:
+            for group in groups:
+                for role in group:
+                    # Never split an acknowledged scale from its ownership record.
+                    interrupts.check()
+                    stop_role(role)
+                interrupts.interruptible(wait_stopped, ns, group)
+            stopped = interrupts.interruptible(generations, ns)
+            talos.require(all(s.replicas == 0 for s in stopped.values()), "A role is not stopped")
+            talos.require(stopped == held, "A role changed during shutdown")
+            yield roles, interrupts
+            talos.require(
+                interrupts.interruptible(generations, ns) == held,
+                "The release changed while its claims were copied. Discard this checkpoint.",
+            )
+        except BaseException as failure:
+            try:
+                resume(ns, groups, held, changed)
+            except BaseException as recovery:
+                failure.add_note(failure_message(recovery))
+            raise
+        else:
             resume(ns, groups, held, changed)
-        except BaseException as recovery:
-            failure.add_note(failure_message(recovery))
-        raise
-    else:
-        resume(ns, groups, held, changed)
-        talos.require(generations(ns) == held, "A role changed during restart")
+    talos.require(generations(ns) == held, "A role changed during restart")
 
 
 def helper(ns, role, image, affinity, write):
@@ -685,7 +697,7 @@ def checkpoint(ns, out):
         "claims": {},
     }
     t0 = time.monotonic()
-    with offline(ns) as roles:
+    with offline(ns) as (roles, interrupts):
         stopped = time.monotonic()
 
         def copy(role):
@@ -703,7 +715,9 @@ def checkpoint(ns, out):
 
         # Six parallel exec streams dropped repeatedly on 2026-12-20. Two did not.
         with ThreadPoolExecutor(COPIES) as pool:
-            manifest["claims"] = dict(zip(roles, pool.map(copy, roles)))
+            manifest["claims"] = interrupts.interruptible(
+                lambda: dict(zip(roles, pool.map(copy, roles)))
+            )
         copied = time.monotonic()
     after = identity(ns)
     manifest.update(

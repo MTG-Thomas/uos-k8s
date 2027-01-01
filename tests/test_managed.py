@@ -230,15 +230,47 @@ class CheckpointTest(unittest.TestCase):
         self.assertIn("rollout db", str(interrupt.__notes__))
         self.assertFalse((out / "manifest.json").exists())
 
-    def test_sigint_between_database_restarts_is_deferred_until_the_last_rollout(self):
+    def test_sigint_at_scale_return_recovers_that_role_before_stopping_another(self):
+        scale = checkpoint.checked_scale
+
+        def interrupt_after_ack(ns, role, expected, replicas):
+            result = scale(ns, role, expected, replicas)
+            if role == target and replicas == 0:
+                signal.raise_signal(signal.SIGINT)
+            return result
+
+        old = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, old)
+        for network11 in (False, True):
+            if network11:
+                self.replicas["netdb"] = 1
+            for target in tuple(self.replicas):
+                with self.subTest(network11=network11, role=target):
+                    self.replicas = dict.fromkeys(self.replicas, 1)
+                    self.events.clear()
+                    out = self.root / f"{network11}-{target}"
+                    with patch.object(checkpoint, "checked_scale", interrupt_after_ack):
+                        with self.assertRaises(KeyboardInterrupt):
+                            self.capture(out)
+                    stopped = [e[1] for e in self.events if e[0] == "scale" and e[2] == 0]
+                    started = [e[1] for e in self.events if e[0] == "scale" and e[2] == 1]
+                    self.assertEqual(stopped[-1], target)
+                    self.assertCountEqual(started, stopped)
+                    self.assertTrue(all(self.replicas.values()))
+                    self.assertFalse((out / "manifest.json").exists())
+
+    def test_sigint_before_or_between_restarts_is_deferred_until_the_last_rollout(self):
         resume = checkpoint.resume
 
-        def interrupt_between_roles(ns, groups, held, changed):
+        def interrupt(ns, groups, held, changed):
             def databases():
                 yield groups[-1][0]
-                signal.raise_signal(signal.SIGINT)
+                if between:
+                    signal.raise_signal(signal.SIGINT)
                 yield from groups[-1][1:]
 
+            if not between:
+                signal.raise_signal(signal.SIGINT)
             resume(ns, (*groups[:-1], databases()), held, changed)
 
         old = signal.signal(signal.SIGINT, signal.default_int_handler)
@@ -246,17 +278,17 @@ class CheckpointTest(unittest.TestCase):
         for network11 in (False, True):
             if network11:
                 self.replicas["netdb"] = 1
-            primary = checkpoint.subprocess.TimeoutExpired("wait mongo", 320)
-            for timeout in (False, True):
-                with self.subTest(network11=network11, timeout=timeout):
+            for timeout, between in ((False, False), (True, False), (False, True), (True, True)):
+                with self.subTest(network11=network11, timeout=timeout, between=between):
                     self.replicas = dict.fromkeys(self.replicas, 1)
                     self.events.clear()
                     self.changes.clear()
-                    out = self.root / f"{network11}-{timeout}"
+                    out = self.root / f"{network11}-{timeout}-{between}"
+                    primary = checkpoint.subprocess.TimeoutExpired("wait mongo", 320)
                     if timeout:
                         self.changes["wait", "mongo"] = Mock(side_effect=primary)
                     expected = type(primary) if timeout else KeyboardInterrupt
-                    with patch.object(checkpoint, "resume", interrupt_between_roles):
+                    with patch.object(checkpoint, "resume", interrupt):
                         with self.assertRaises(expected) as error:
                             self.capture(out)
                     if timeout:
@@ -268,6 +300,24 @@ class CheckpointTest(unittest.TestCase):
                     self.assertCountEqual(starts, self.replicas)
                     self.assertIn("SIGINT", str(error.exception.__notes__))
                     self.assertFalse((out / "manifest.json").exists())
+
+    def test_wait_and_copy_remain_interruptible(self):
+        def cancel(*args, **kwargs):
+            signal.raise_signal(signal.SIGINT)
+            self.fail("SIGINT was deferred during a wait or copy")
+
+        old = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, old)
+        self.changes["wait", "network"] = cancel
+        with self.assertRaises(KeyboardInterrupt):
+            self.capture(self.root / "wait")
+        self.assertTrue(all(self.replicas.values()))
+        self.assertFalse((self.root / "wait/manifest.json").exists())
+        self.changes.clear()
+        with patch.object(ThreadPoolExecutor, "map", cancel), self.assertRaises(KeyboardInterrupt):
+            self.capture(self.root / "copy")
+        self.assertTrue(all(self.replicas.values()))
+        self.assertFalse((self.root / "copy/manifest.json").exists())
 
     def test_recovery_restores_the_callers_handler_before_delivering_sigint(self):
         delivered = []
