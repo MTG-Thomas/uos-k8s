@@ -38,7 +38,9 @@ import tarfile
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
+from typing import NamedTuple
 
 if __package__:
     from . import talos, talos_check
@@ -157,14 +159,21 @@ def archived(manifest):
     return roles
 
 
-def scale(ns, role, replicas):
-    kube("-n", ns, "scale", f"statefulset/{RELEASE}-{role}", f"--replicas={replicas}")
+def scale(ns, role, replicas, *conditions):
+    kube(
+        "-n", ns, "scale", f"statefulset/{RELEASE}-{role}", f"--replicas={replicas}",
+        *conditions,
+    )
 
 
 def stop(ns):
-    for group in order(ns):
+    stop_groups(ns, order(ns), lambda role: scale(ns, role, 0))
+
+
+def stop_groups(ns, groups, stop_role):
+    for group in groups:
         for role in group:
-            scale(ns, role, 0)
+            stop_role(role)
         for role in group:
             kube(
                 "-n",
@@ -178,13 +187,30 @@ def stop(ns):
         print("stopped", ",".join(group), flush=True)
 
 
-def generations(ns):
-    """Changes when anything edits a role's StatefulSet, such as a Helm upgrade."""
+class RoleState(NamedTuple):
+    uid: str
+    generation: int
+    replicas: int
+
+
+def role_state(sts):
+    meta = sts["metadata"]
+    return RoleState(meta["uid"], meta["generation"], sts["spec"]["replicas"])
+
+
+def generations(ns, groups=None):
+    """Changes when a role's StatefulSet is edited or replaced."""
     return {
-        role: (sts["metadata"]["generation"], sts["spec"]["replicas"])
-        for role in (r for group in order(ns) for r in group)
-        for sts in (statefulset(ns, role),)
+        role: role_state(statefulset(ns, role))
+        for group in groups or order(ns) for role in group
     }
+
+
+def rollout(ns, role):
+    kube(
+        "-n", ns, "rollout", "status", f"statefulset/{RELEASE}-{role}",
+        "--timeout=900s", timeout=920,
+    )
 
 
 def start(ns):
@@ -192,16 +218,89 @@ def start(ns):
         for role in group:
             scale(ns, role, 1)
         for role in group:
-            kube(
-                "-n",
-                ns,
-                "rollout",
-                "status",
-                f"statefulset/{RELEASE}-{role}",
-                "--timeout=900s",
-                timeout=920,
-            )
+            rollout(ns, role)
         print("started", ",".join(group), flush=True)
+
+
+def checked_scale(ns, role, expected, replicas):
+    # Status updates change resourceVersion during shutdown. Pin the fresh read
+    # for this write only, and never adopt another writer's spec or a replacement.
+    sts = statefulset(ns, role)
+    meta = sts["metadata"]
+    talos.require(
+        role_state(sts) == expected and not meta.get("deletionTimestamp"),
+        f"{role} changed before scaling to {replicas}",
+    )
+    scale(
+        ns, role, replicas, f"--current-replicas={expected.replicas}",
+        f"--resource-version={meta['resourceVersion']}",
+    )
+    # A change to spec.replicas advances the StatefulSet generation once.
+    return RoleState(expected.uid, expected.generation + 1, replicas)
+
+
+def resume(ns, groups, held, changed):
+    """Recover every acknowledged scale-down, even if a peer fails to start."""
+    failures = []
+    for group in reversed(groups):
+        started = []
+        for role in group:
+            if role not in changed:
+                continue
+            try:
+                held[role] = checked_scale(ns, role, held[role], changed[role])
+                started.append(role)
+            except Exception as error:
+                failures.append(f"restart {role} to {changed[role]} replicas: {error}")
+        for role in started:
+            try:
+                rollout(ns, role)
+                print("started", role, flush=True)
+            except Exception as error:
+                failures.append(f"rollout {role}: {error}")
+    if failures:
+        raise RuntimeError("Checkpoint recovery failed: " + "; ".join(failures))
+
+
+@contextmanager
+def offline(ns):
+    groups = order(ns)
+    held = generations(ns, groups)
+    roles = claims(ns)
+    talos.require(set(held) == {*roles, "tunnel"}, "Role layout changed before shutdown")
+    changed = {}
+
+    def stop_role(role):
+        previous = held[role]
+        if not previous.replicas:
+            return
+        try:
+            held[role] = checked_scale(ns, role, previous, 0)
+        except subprocess.SubprocessError as error:
+            # A lost response and another writer's stop are indistinguishable.
+            error.add_note(f"Stop unconfirmed for {role}. Check replica count (was {previous.replicas}).")
+            raise
+        changed[role] = previous.replicas
+
+    try:
+        stop_groups(ns, groups, stop_role)
+        stopped = generations(ns)
+        talos.require(all(s.replicas == 0 for s in stopped.values()), "A role is not stopped")
+        talos.require(stopped == held, "A role changed during shutdown")
+        yield roles
+        talos.require(
+            generations(ns) == held,
+            "The release changed while its claims were copied. Discard this checkpoint.",
+        )
+    except BaseException as failure:
+        try:
+            resume(ns, groups, held, changed)
+        except Exception as recovery:
+            failure.add_note(str(recovery))
+        raise
+    else:
+        resume(ns, groups, held, changed)
+        talos.require(generations(ns) == held, "A role changed during restart")
 
 
 def helper(ns, role, image, affinity, write):
@@ -537,13 +636,8 @@ def checkpoint(ns, out):
         "claims": {},
     }
     t0 = time.monotonic()
-    stop(ns)
-    stopped = time.monotonic()
-    try:
-        held = generations(ns)
-        talos.require(
-            all(replicas == 0 for _, replicas in held.values()), "A role is not stopped"
-        )
+    with offline(ns) as roles:
+        stopped = time.monotonic()
 
         def copy(role):
             path = out / f"{role}.tar"
@@ -559,16 +653,9 @@ def checkpoint(ns, out):
             return entry
 
         # Six parallel exec streams dropped repeatedly on 2026-12-20. Two did not.
-        roles = claims(ns)
         with ThreadPoolExecutor(COPIES) as pool:
             manifest["claims"] = dict(zip(roles, pool.map(copy, roles)))
-        talos.require(
-            generations(ns) == held,
-            "The release changed while its claims were copied. Discard this checkpoint.",
-        )
-    finally:
         copied = time.monotonic()
-        start(ns)
     after = identity(ns)
     manifest.update(
         finished=now().isoformat(),
@@ -1155,4 +1242,4 @@ if __name__ == "__main__":
     try:
         main()
     except (RuntimeError, subprocess.SubprocessError) as error:
-        sys.exit(str(error))
+        sys.exit("\n".join([str(error), *getattr(error, "__notes__", ())]))
