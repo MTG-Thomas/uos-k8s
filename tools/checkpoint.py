@@ -219,18 +219,23 @@ def start(ns):
         print("started", ",".join(group), flush=True)
 
 
-def checked_scale(ns, role, expected, replicas):
-    # Status updates change resourceVersion during shutdown. Pin the fresh read
-    # for this write only, and never adopt another writer's spec or a replacement.
+def check_role(ns, role, expected, when):
     sts = statefulset(ns, role)
     meta = sts["metadata"]
     talos.require(
         role_state(sts) == expected and not meta.get("deletionTimestamp"),
-        f"{role} changed before scaling to {replicas}",
+        f"{role} changed {when}",
     )
+    return meta["resourceVersion"]
+
+
+def checked_scale(ns, role, expected, replicas):
+    # Status updates change resourceVersion during shutdown. Pin the fresh read
+    # for this write only, and never adopt another writer's spec or a replacement.
+    version = check_role(ns, role, expected, f"before scaling to {replicas}")
     scale(
         ns, role, replicas, f"--current-replicas={expected.replicas}",
-        f"--resource-version={meta['resourceVersion']}",
+        f"--resource-version={version}",
     )
     # A change to spec.replicas advances the StatefulSet generation once.
     return RoleState(expected.uid, expected.generation + 1, replicas)
@@ -288,28 +293,55 @@ class CheckpointInterrupts:
 
 
 def resume(ns, groups, held, changed):
-    """Defer interruptions until every acknowledged scale-down has had a restart attempt."""
+    """Finish peers together, then confirm all prerequisites before continuing."""
     failures = []
+    output_error = None
+    prerequisites = []
+    pending = {r: changed[r] for group in reversed(groups) for r in group if r in changed}
     for group in reversed(groups):
+        if not pending or failures:
+            break
         started = []
         for role in group:
-            if role not in changed:
+            if role not in pending:
                 continue
+            replicas = pending.pop(role)
             try:
-                held[role] = checked_scale(ns, role, held[role], changed[role])
+                held[role] = checked_scale(ns, role, held[role], replicas)
                 started.append(role)
             except BaseException as error:
-                failures.append((f"restart {role} (replicas={changed[role]})", error))
+                failures.append((f"restart {role} (replicas={replicas})", error))
         for role in started:
             try:
                 rollout(ns, role)
-                print("started", role, flush=True)
             except BaseException as error:
                 failures.append((f"rollout {role}", error))
+                continue
+            if output_error is None:
+                try:
+                    print("started", role, flush=True)
+                except BaseException as error:
+                    # Losing the progress stream does not make a rollout unsafe.
+                    output_error = error
+        # A prerequisite can change during a later rollout. Include roles
+        # whose stop failed without an acknowledgement, but never scale them.
+        prerequisites.extend(group)
+        if not failures:
+            for role in prerequisites:
+                try:
+                    check_role(ns, role, held[role], "during restart")
+                except BaseException as error:
+                    failures.append((f"verify {role}", error))
+    if output_error is not None:
+        if not failures:
+            raise output_error
+        failures.append(("report progress", output_error))
     if failures:
         report = "Checkpoint recovery failed: " + "; ".join(
             f"{step}: {failure_message(error)}" for step, error in failures
         )
+        if pending:
+            report += "; restarts blocked: " + ", ".join(f"{r}={n}" for r, n in pending.items())
         for _, error in failures:
             if not isinstance(error, Exception):
                 error.add_note(report)
