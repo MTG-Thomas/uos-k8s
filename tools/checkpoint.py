@@ -297,12 +297,15 @@ def resume(ns, groups, held, changed):
     failures = []
     output_error = None
     prerequisites = []
-    pending = {r: changed[r] for group in reversed(groups) for r in group if r in changed}
-    for group in reversed(groups):
-        if not pending or failures:
+    pending = changed.copy()
+    remaining = reversed(groups)
+    for group in remaining:
+        if not pending:
             break
         started = []
         for role in group:
+            # Record even unowned prerequisites as we consume each group once.
+            prerequisites.append(role)
             if role not in pending:
                 continue
             replicas = pending.pop(role)
@@ -323,15 +326,15 @@ def resume(ns, groups, held, changed):
                 except BaseException as error:
                     # Losing the progress stream does not make a rollout unsafe.
                     output_error = error
-        # A prerequisite can change during a later rollout. Include roles
-        # whose stop failed without an acknowledgement, but never scale them.
-        prerequisites.extend(group)
+        # A prerequisite can change during a later rollout.
         if not failures:
             for role in prerequisites:
                 try:
                     check_role(ns, role, held[role], "during restart")
                 except BaseException as error:
                     failures.append((f"verify {role}", error))
+        if failures:
+            break
     if output_error is not None:
         if not failures:
             raise output_error
@@ -341,7 +344,8 @@ def resume(ns, groups, held, changed):
             f"{step}: {failure_message(error)}" for step, error in failures
         )
         if pending:
-            report += "; restarts blocked: " + ", ".join(f"{r}={n}" for r, n in pending.items())
+            blocked = (f"{r}={pending[r]}" for group in remaining for r in group if r in pending)
+            report += "; restarts blocked: " + ", ".join(blocked)
         for _, error in failures:
             if not isinstance(error, Exception):
                 error.add_note(report)

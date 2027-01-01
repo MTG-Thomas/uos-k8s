@@ -55,8 +55,10 @@ python -B tools/checkpoint.py download --name <UTC id> --out C:\Users\<you>\.uos
   If a restart fails or a role changes, the tool finishes attempts in the
   same group and reports the roles it could not safely start next, with
   their original replica counts. Check the failed group and any unconfirmed
-  stops before starting those roles. A failed restart invalidates the
-  checkpoint. The tool writes the manifest only after restart and
+  stops before starting those roles. During restart the tool defers Ctrl-C
+  until recovery finishes or a failed dependency blocks further groups.
+  Repeated interrupts during recovery are delivered once. A failed restart
+  invalidates the checkpoint. The tool writes the manifest only after restart and
   matching identities and counts.
   Each tar is recorded by size, SHA-256 and a digest of every entry's
   name, type, mode, owner, file time, link, content and extended
